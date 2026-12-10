@@ -1,0 +1,140 @@
+{
+    "unsupported_dbs":  {
+                            "MotorSimulation_DB":  "MemoryLayout=Optimized (optimized DBs are not S7-readable)",
+                            "Main_Safety_RTG1_DB":  "MemoryLayout=Optimized (optimized DBs are not S7-readable)"
+                        },
+    "source_project":  "",
+    "read_sizes":  {
+                       "DB_AdvancedInput":  35,
+                       "DB_SafetyStandard":  2
+                   },
+    "db_numbers":  {
+                       "DB_AdvancedInput":  3,
+                       "DB_SafetyStandard":  4
+                   },
+    "variables":  {
+                      "DB_SafetyStandard.AdvReady":  {
+                                                         "db":  "DB_SafetyStandard",
+                                                         "byte":  0,
+                                                         "type":  "bool",
+                                                         "bit":  4
+                                                     },
+                      "DB_AdvancedInput.MaxRate":  {
+                                                       "db":  "DB_AdvancedInput",
+                                                       "byte":  14,
+                                                       "type":  "real",
+                                                       "bit":  0
+                                                   },
+                      "DB_AdvancedInput.FaultLatched":  {
+                                                            "db":  "DB_AdvancedInput",
+                                                            "byte":  34,
+                                                            "type":  "bool",
+                                                            "bit":  0
+                                                        },
+                      "DB_AdvancedInput.Enable":  {
+                                                      "db":  "DB_AdvancedInput",
+                                                      "byte":  0,
+                                                      "type":  "bool",
+                                                      "bit":  0
+                                                  },
+                      "DB_SafetyStandard.StopLatched":  {
+                                                            "db":  "DB_SafetyStandard",
+                                                            "byte":  0,
+                                                            "type":  "bool",
+                                                            "bit":  5
+                                                        },
+                      "DB_AdvancedInput.MaxLimit":  {
+                                                        "db":  "DB_AdvancedInput",
+                                                        "byte":  10,
+                                                        "type":  "real",
+                                                        "bit":  0
+                                                    },
+                      "DB_AdvancedInput.MinLimit":  {
+                                                        "db":  "DB_AdvancedInput",
+                                                        "byte":  6,
+                                                        "type":  "real",
+                                                        "bit":  0
+                                                    },
+                      "DB_AdvancedInput.LastRaw":  {
+                                                       "db":  "DB_AdvancedInput",
+                                                       "byte":  30,
+                                                       "type":  "real",
+                                                       "bit":  0
+                                                   },
+                      "DB_AdvancedInput.ValidSetpoint":  {
+                                                             "db":  "DB_AdvancedInput",
+                                                             "byte":  20,
+                                                             "type":  "real",
+                                                             "bit":  0
+                                                         },
+                      "DB_AdvancedInput.SafeStop":  {
+                                                        "db":  "DB_AdvancedInput",
+                                                        "byte":  28,
+                                                        "type":  "bool",
+                                                        "bit":  0
+                                                    },
+                      "DB_SafetyStandard.AdvFault":  {
+                                                         "db":  "DB_SafetyStandard",
+                                                         "byte":  0,
+                                                         "type":  "bool",
+                                                         "bit":  2
+                                                     },
+                      "DB_AdvancedInput.RawSetpoint":  {
+                                                           "db":  "DB_AdvancedInput",
+                                                           "byte":  2,
+                                                           "type":  "real",
+                                                           "bit":  0
+                                                       },
+                      "DB_AdvancedInput.Ack":  {
+                                                   "db":  "DB_AdvancedInput",
+                                                   "byte":  18,
+                                                   "type":  "bool",
+                                                   "bit":  0
+                                               },
+                      "DB_AdvancedInput.Ready":  {
+                                                     "db":  "DB_AdvancedInput",
+                                                     "byte":  28,
+                                                     "type":  "bool",
+                                                     "bit":  1
+                                                 },
+                      "DB_SafetyStandard.MotorEnable":  {
+                                                            "db":  "DB_SafetyStandard",
+                                                            "byte":  0,
+                                                            "type":  "bool",
+                                                            "bit":  0
+                                                        },
+                      "DB_AdvancedInput.FaultCode":  {
+                                                         "db":  "DB_AdvancedInput",
+                                                         "byte":  26,
+                                                         "type":  "int",
+                                                         "bit":  0
+                                                     },
+                      "DB_SafetyStandard.AdvSafeStop":  {
+                                                            "db":  "DB_SafetyStandard",
+                                                            "byte":  0,
+                                                            "type":  "bool",
+                                                            "bit":  3
+                                                        },
+                      "DB_SafetyStandard.SafetyStop":  {
+                                                           "db":  "DB_SafetyStandard",
+                                                           "byte":  0,
+                                                           "type":  "bool",
+                                                           "bit":  1
+                                                       },
+                      "DB_AdvancedInput.Fault":  {
+                                                     "db":  "DB_AdvancedInput",
+                                                     "byte":  24,
+                                                     "type":  "bool",
+                                                     "bit":  0
+                                                 }
+                  },
+    "rack":  0,
+    "generated_at":  "2026-11-22T11:55:10.2157353+01:00",
+    "plc_ip":  "",
+    "slot":  1,
+    "allow_write":  [
+
+                    ],
+    "allow_safety_write":  false,
+    "require_reason":  true
+}

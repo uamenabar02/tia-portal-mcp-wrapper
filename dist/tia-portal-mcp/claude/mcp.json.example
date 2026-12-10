@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "tia-portal": {
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "C:\\Users\\YOUR-USER\\AppData\\Local\\TiaPortalMcp\\tia-portal-mcp-server.ps1"
+      ]
+    }
+  }
+}

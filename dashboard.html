@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="csrf-token" content="">
+<title>TIA Portal MCP Dashboard</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --panel2: #26334a; --line: #334155;
+    --text: #e2e8f0; --muted: #94a3b8; --accent: #00a6ed;
+    --pass: #22c55e; --fail: #ef4444; --env: #f59e0b; --gated: #64748b; --args: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", Arial, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; color: var(--accent); }
+  header .sub { color: var(--muted); font-size: 12px; }
+  main { padding: 16px 20px 60px; max-width: 1280px; margin: 0 auto; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 26px 0 10px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 6px 8px; border-bottom: 1px solid rgba(51,65,85,.5); font-size: 13px; }
+  code, pre, .mono { font-family: Consolas, "Cascadia Mono", monospace; }
+  .chip { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; }
+  .c-PASS { background: var(--pass); } .c-FAIL { background: var(--fail); } .c-ENV { background: var(--env); color: #1a1a1a; }
+  .c-GATED { background: var(--gated); } .c-ARGS { background: var(--args); color: #141414; } .c-IDLE { background: #3b4a63; }
+  .c-INFO { background: var(--accent); } .c-RUN { background: var(--accent); animation: pulse 1s infinite alternate; }
+  .c-WARN { background: var(--env); color: #1a1a1a; }
+  @keyframes pulse { from { opacity: .55; } to { opacity: 1; } }
+  .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 5px 12px; cursor: pointer; font-size: 12px; }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #04121c; font-weight: 700; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; }
+  .card .top { display: flex; align-items: center; gap: 8px; }
+  .card .name { font-weight: 700; font-size: 13px; }
+  .card .meta { color: var(--muted); font-size: 11px; margin-top: 5px; }
+  .card .note { color: var(--muted); font-size: 11px; margin-top: 4px; font-style: italic; }
+  .card .row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+  .src { font-size: 10px; padding: 1px 7px; border-radius: 5px; background: #0b3a54; color: #7dd3fc; }
+  .src.native { background: #3a2c0b; color: #fcd34d; }
+  .row2 { display: flex; gap: 8px; margin-top: 10px; }
+  input[type=text] { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font-size: 12px; }
+  textarea { width: 100%; min-height: 90px; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 8px; font-family: Consolas, monospace; font-size: 12px; }
+  select { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 6px; font-size: 12px; max-width: 100%; }
+  #log { max-height: 220px; overflow: auto; }
+  #log div { padding: 2px 0; border-bottom: 1px dotted rgba(51,65,85,.4); font-size: 12px; }
+  #log .t { color: var(--muted); margin-right: 8px; }
+  details pre { max-height: 260px; overflow: auto; background: #0b1220; padding: 8px; border-radius: 7px; font-size: 11px; white-space: pre-wrap; }
+  .banner { background: #3a2c0b; color: #fcd34d; padding: 8px 12px; border-radius: 8px; font-size: 12px; margin-bottom: 14px; }
+  .banner.ok { background: #10321f; color: #4ade80; }
+  .flex { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .spacer { flex: 1; }
+  .statusline { font-size: 12px; color: var(--muted); }
+  .ok { color: var(--pass); } .bad { color: var(--fail); }
+  .legend .chip { cursor: pointer; margin-right: 4px; }
+  .legend .chip:hover { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .card .chip[data-verdict] { cursor: pointer; }
+  .card .chip[data-verdict]:hover { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* Per-project password form */
+  .pw-item { border-bottom: 1px solid rgba(51,65,85,.5); padding: 10px 0; }
+  .pw-item:last-child { border-bottom: 0; }
+  .pw-item .path { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
+  .pw-form { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-top: 8px; }
+  .pw-field { display: flex; flex-direction: column; gap: 4px; }
+  .pw-field label { font-size: 12px; color: var(--muted); }
+  .pw-field input[type=password], .pw-field input[type=text] {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 7px;
+    padding: 8px 10px; font-size: 16px; min-height: 44px; min-width: min(320px, 70vw);
+  }
+  :is(input:user-invalid, .user-invalid-fallback) { border-color: var(--fail); background: #3a1616; }
+  .pw-error { display: none; color: #fca5a5; font-size: 12px; }
+  :is(input:user-invalid, .user-invalid-fallback) + .pw-error { display: block; }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .visually-hidden { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap; }
+  .tip { position: fixed; z-index: 80; max-width: 340px; background: #0b1220; border: 1px solid var(--accent); color: var(--text);
+         padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; pointer-events: none; opacity: 0;
+         transition: opacity .12s; box-shadow: 0 8px 28px rgba(0,0,0,.55); }
+  .tip.on { opacity: 1; }
+  .modal { position: fixed; inset: 0; z-index: 90; background: rgba(2,6,16,.72); display: none; align-items: center; justify-content: center; padding: 20px; }
+  .modal.on { display: flex; }
+  .modal-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; width: min(720px, 100%); max-height: 82vh;
+                overflow: auto; padding: 16px 18px; box-shadow: 0 24px 60px rgba(0,0,0,.6); }
+  .modal-head { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 12px; }
+  .modal-head span { font-weight: 700; font-size: 15px; }
+  .modal-body h4 { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .modal-body p { margin: 0 0 8px; }
+  .card .name { font-weight: 700; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>TIA Portal MCP Dashboard</h1>
+  <span class="sub" id="serverState">server: connecting&hellip;</span>
+  <span class="sub" id="toolCount"></span>
+  <span class="spacer"></span>
+  <span class="sub" id="clock"></span>
+</header>
+<main>
+  <div id="accessBanner" class="banner">Loading project access state&hellip;</div>
+
+  <h2>Running TIA instances & project access</h2>
+  <div class="panel">
+    <table id="tiaTable">
+      <thead><tr><th>PID</th><th>Project</th><th>Agents may access</th><th style="width:180px">Action</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="row2" style="margin-top:12px">
+      <input type="text" id="newProject" placeholder="C:\path\project.ap21  (wildcards allowed)" style="flex:1">
+      <button class="btn" id="browseBtn" onclick="browseProject()">Browse&hellip;</button>
+      <button class="btn" onclick="addProject()">Add to allowlist</button>
+    </div>
+  </div>
+
+  <h2>PLC configuration passwords (per project)</h2>
+  <div class="panel">
+    <p class="statusline" style="margin-top:0">Stored encrypted on this PC. The MCP server uses them to answer TIA's online/download password prompts automatically. Nothing is sent anywhere.</p>
+    <div id="pwList"></div>
+    <p class="statusline" id="pwStatus" role="status" aria-live="polite"></p>
+  </div>
+
+  <h2>Tool health</h2>
+  <div class="panel">
+    <div class="flex">
+      <button class="btn primary" id="runAll" onclick="runAll()">Run all safe probes</button>
+      <button class="btn" onclick="loadTools(true)">Refresh</button>
+      <span class="statusline" id="activeInfo"></span>
+      <span class="spacer"></span>
+      <span class="statusline">verdicts:</span>
+      <span id="legend" class="legend"></span>
+    </div>
+    <div id="groups"></div>
+  </div>
+
+  <h2>Inspector &mdash; call any tool manually</h2>
+  <div class="panel">
+    <div class="row2">
+      <select id="insTool" style="flex:1"></select>
+      <button class="btn" onclick="loadSchema()">Load schema</button>
+    </div>
+    <div style="margin-top:8px"><textarea id="insArgs" placeholder='{}'></textarea></div>
+    <div class="row2"><button class="btn primary" onclick="runInspect()">Run</button><span class="statusline" id="insStatus"></span></div>
+    <details id="insDetails" style="margin-top:10px"><summary>last inspector response</summary><pre id="insOut"></pre></details>
+  </div>
+
+  <h2>Log</h2>
+  <div class="panel" id="log"></div>
+</main>
+<div id="tip" class="tip"></div>
+<div id="modal" class="modal"><div class="modal-card">
+  <div class="modal-head"><span id="modalTitle"></span><span class="spacer"></span><button class="btn" onclick="closeModal()">Close</button></div>
+  <div id="modalBody" class="modal-body"></div>
+</div></div>
+<script>
+const $ = id => document.getElementById(id);
+const CSRF = document.querySelector('meta[name=csrf-token]')?.content || '';
+let tools = [];
+let schemaCache = {};
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+    body: JSON.stringify(body)
+  };
+  const r = await fetch(path, opt);
+  return r.json();
+}
+function esc(s) { return (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function asArr(x) { return Array.isArray(x) ? x : (x == null ? [] : [x]); }
+function fmtDur(ms) { return ms == null ? '' : (ms < 1000 ? ms + ' ms' : (ms/1000).toFixed(1) + ' s'); }
+function fmtAt(iso) { return iso ? new Date(iso).toLocaleTimeString() : ''; }
+
+function chip(v) { return `<span class="chip c-${v ? v : 'IDLE'}">${v ? v : 'IDLE'}</span>`; }
+
+const VERDICTS = {
+  PASS:  { label: 'PASS',        desc: 'The tool ran and returned success. It works right now.' },
+  FAIL:  { label: 'FAIL',        desc: 'The tool ran but the operation failed for a real reason (not the environment or arguments). Read the detail on the card.' },
+  ENV:   { label: 'ENV blocker', desc: 'Blocked by the environment: no allowlisted project is open, the allowlist gate refused the bound project, TIA is not running, or the call timed out / lost the portal.' },
+  ARGS:  { label: 'needs args',  desc: 'The probe needs arguments only you can supply. Open the Inspector, paste real values and run it there.' },
+  GATED: { label: 'gated',       desc: 'Write or lifecycle tool. It runs only when you click Run; lifecycle tools also ask for confirmation.' },
+  IDLE:  { label: 'IDLE',        desc: 'Not run yet in this session.' }
+};
+const VERDICT_ORDER = ['PASS', 'FAIL', 'ENV', 'ARGS', 'GATED', 'IDLE'];
+function vchip(v) {
+  const k = v || 'IDLE';
+  const d = VERDICTS[k] ? VERDICTS[k].desc : '';
+  return `<span class="chip c-${k}" data-verdict="${k}" data-tip="${esc(d)}">${k}</span>`;
+}
+function buildLegend() {
+  $('legend').innerHTML = VERDICT_ORDER.map(v =>
+    `<span class="chip c-${v} legend" data-verdict="${v}" data-tip="${esc(VERDICTS[v].desc)}">${esc(VERDICTS[v].label)}</span>`).join('');
+}
+function showTip(el, text) {
+  const t = $('tip'); t.textContent = text; t.classList.add('on');
+  const r = el.getBoundingClientRect();
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - 356));
+  let top = r.bottom + 8;
+  if (top + 100 > window.innerHeight) top = Math.max(8, r.top - 90);
+  t.style.left = left + 'px'; t.style.top = top + 'px';
+}
+function hideTip() { $('tip').classList.remove('on'); }
+function openVerdictModal(v) {
+  $('modalTitle').textContent = v + ' — ' + (VERDICTS[v] ? VERDICTS[v].label : v);
+  const members = tools.filter(t => ((t.result && t.result.verdict) ? t.result.verdict : 'IDLE') === v);
+  let html = `<p>${esc(VERDICTS[v] ? VERDICTS[v].desc : '')}</p>`;
+  html += `<h4>${members.length} tool${members.length === 1 ? '' : 's'} currently ${esc(v)}</h4>`;
+  if (!members.length) html += '<p class="statusline">None right now.</p>';
+  else html += '<table><thead><tr><th>Tool</th><th>Category</th><th>Last run</th></tr></thead><tbody>' +
+    members.map(t => `<tr><td><b>${esc(t.title || t.name)}</b><div class="mono" style="font-size:10px;color:var(--muted)">${esc(t.name)}</div></td><td>${esc(t.category)}</td><td>${t.result && t.result.at ? fmtAt(t.result.at) : '&mdash;'}</td></tr>`).join('') +
+    '</tbody></table>';
+  $('modalBody').innerHTML = html;
+  $('modal').classList.add('on');
+}
+function closeModal() { $('modal').classList.remove('on'); }
+
+async function loadTia() {
+  const d = await api('/api/tia');
+  const allowed = asArr(d.allowedProjects);
+  const instances = asArr(d.instances);
+  const tbody = $('tiaTable').querySelector('tbody');
+  tbody.innerHTML = '';
+  if (!instances.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="statusline">No TIA Portal instance with an open project detected.</td></tr>';
+  }
+  for (const i of instances) {
+    const tr = document.createElement('tr');
+    const proj = i.projectPath ? `<code>${esc(i.projectPath)}</code>` : '<span class="statusline">(no project open)</span>';
+    const okCell = i.allowed ? '<span class="chip c-PASS">allowed</span>' : '<span class="chip c-FAIL">blocked</span>';
+    tr.innerHTML = `<td>${i.pid ?? '?'}</td><td>${proj}</td><td>${okCell}</td><td></td>`;
+    const actTd = tr.lastElementChild;
+    if (i.allowed) {
+      const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'Revoke';
+      b.addEventListener('click', () => revoke(i.projectPath)); actTd.appendChild(b);
+    } else if (i.projectPath) {
+      const b = document.createElement('button'); b.className = 'btn primary'; b.textContent = 'Allow';
+      b.addEventListener('click', () => allow(i.projectPath)); actTd.appendChild(b);
+    }
+    tbody.appendChild(tr);
+  }
+  const cur = instances.filter(i => i.allowed);
+  const banner = $('accessBanner');
+  if (allowed.length === 0) {
+    banner.className = 'banner'; banner.innerHTML = '&#9940; Allowlist is EMPTY &mdash; agents and probes can access <b>nothing</b>. Allow a project below.';
+  } else {
+    banner.className = 'banner ok';
+    banner.innerHTML = `&#128274; Agents can only read/write: <code>${allowed.map(esc).join('</code>, <code>')}</code>. ${cur.length ? 'All allowed projects are running.' : 'None of them is currently open.'}`;
+  }
+  $('newProject').placeholder = 'C:\\path\\project.ap21  (wildcards allowed) &mdash; e.g. ' + (allowed[0] || 'C:\\...\\project.ap21');
+}
+
+async function allow(path) { await saveProjects(asArr((await api('/api/projects')).allowedProjects).concat([path])); }
+async function revoke(path) { await saveProjects(asArr((await api('/api/projects')).allowedProjects).filter(p => p !== path)); }
+async function addProject() {
+  const v = $('newProject').value.trim();
+  if (!v) return;
+  const cur = asArr((await api('/api/projects')).allowedProjects);
+  if (cur.includes(v)) { alert('Already in the allowlist'); return; }
+  await saveProjects(cur.concat([v])); $('newProject').value = '';
+}
+async function saveProjects(list) {
+  await api('/api/projects', { projects: list });
+  await loadTia();
+  await loadSecrets();
+}
+
+// ---- per-project PLC passwords ----
+async function loadSecrets() {
+  const d = await api('/api/projects/secrets');
+  renderSecrets(asArr(d.secrets));
+}
+function fieldId(path) {
+  return 'pw-' + btoa(unescape(encodeURIComponent(path))).replace(/[^a-zA-Z0-9]/g, '').slice(0, 40);
+}
+function renderSecrets(list) {
+  const box = $('pwList');
+  box.innerHTML = '';
+  if (!list.length) { box.innerHTML = '<p class="statusline">No allowlisted projects yet.</p>'; return; }
+  for (const s of list) {
+    const id = fieldId(s.projectPath);
+    const item = document.createElement('div');
+    item.className = 'pw-item';
+    item.innerHTML =
+      '<div class="flex"><span class="path">' + esc(s.projectPath) + '</span>' +
+      (s.configured ? '<span class="chip c-PASS">stored</span>' : '<span class="chip c-IDLE">not set</span>') +
+      (s.updatedAt ? '<span class="statusline">updated ' + esc(fmtAt(s.updatedAt)) + '</span>' : '') + '</div>' +
+      '<form class="pw-form" aria-label="PLC password for ' + esc(s.projectPath) + '">' +
+        '<div class="pw-field">' +
+          '<label for="' + id + '">PLC configuration password</label>' +
+          '<input type="password" id="' + id + '" name="password" autocomplete="new-password" spellcheck="false" aria-invalid="false" aria-describedby="' + id + '-hint" data-error="' + id + '-err">' +
+          '<span id="' + id + '-hint" class="statusline">Leave the field empty and use Clear to remove a stored password.</span>' +
+          '<span id="' + id + '-err" class="pw-error"><span role="img" aria-label="Error">❌</span> Enter a password before saving.</span>' +
+        '</div>' +
+        '<button type="button" class="btn" data-toggle aria-pressed="false" aria-label="Show password" aria-describedby="' + id + '-warn">Show</button>' +
+        '<span id="' + id + '-warn" class="visually-hidden">Warning: this will display the password on screen.</span>' +
+        '<button type="submit" class="btn primary">Save</button>' +
+        '<button type="button" class="btn" data-clear>Clear</button>' +
+      '</form>';
+    box.appendChild(item);
+
+    const form = item.querySelector('form');
+    const input = item.querySelector('input');
+    let touched = false;
+    const setInvalid = bad => {
+      input.setAttribute('aria-invalid', bad ? 'true' : 'false');
+      if (!CSS.supports('selector(:user-invalid)')) input.classList.toggle('user-invalid-fallback', bad);
+      const errId = id + '-err';
+      const ids = (input.getAttribute('aria-describedby') || '').split(/\s+/).filter(x => x && x !== errId);
+      if (bad) ids.push(errId);
+      input.setAttribute('aria-describedby', ids.join(' '));
+    };
+    input.addEventListener('input', () => { touched = true; if (input.value) setInvalid(false); });
+    input.addEventListener('blur', () => { if (touched && !input.value) setInvalid(true); });
+
+    item.querySelector('[data-toggle]').addEventListener('click', e => {
+      const b = e.currentTarget;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      b.textContent = show ? 'Hide' : 'Show';
+      b.setAttribute('aria-pressed', String(show));
+      b.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    });
+
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!input.value) { setInvalid(true); input.focus(); return; }
+      setInvalid(false);
+      const btn = form.querySelector('[type=submit]');
+      btn.disabled = true; // prevent double-post after a valid submit
+      try {
+        const d = await api('/api/projects/secrets', { projectPath: s.projectPath, password: input.value });
+        if (d.error) { $('pwStatus').textContent = 'Error: ' + d.error; }
+        else { $('pwStatus').textContent = 'Password saved for ' + s.projectPath + '.'; renderSecrets(asArr(d.secrets)); }
+      } catch (err) { $('pwStatus').textContent = 'Error: ' + err.message; }
+      finally { btn.disabled = false; }
+    });
+
+    item.querySelector('[data-clear]').addEventListener('click', async () => {
+      if (!confirm('Remove the stored password for ' + s.projectPath + '?')) return;
+      const d = await api('/api/projects/secrets', { projectPath: s.projectPath, password: null });
+      $('pwStatus').textContent = d.error ? ('Error: ' + d.error) : ('Password cleared for ' + s.projectPath + '.');
+      if (d.secrets) renderSecrets(asArr(d.secrets));
+    });
+  }
+}
+let browseTimer = null;
+async function browseProject() {
+  const r = await api('/api/browse', {});
+  if (r.error) { alert(r.error); return; }
+  const btn = $('browseBtn');
+  btn.disabled = true; btn.innerHTML = 'Dialog open&hellip;';
+  clearInterval(browseTimer);
+  browseTimer = setInterval(async () => {
+    try {
+      const res = await api('/api/browse/result?token=' + encodeURIComponent(r.token));
+      if (!res.done) return;
+      clearInterval(browseTimer);
+      btn.disabled = false; btn.innerHTML = 'Browse&hellip;';
+      if (res.path) { $('newProject').value = res.path; $('newProject').focus(); }
+    } catch (e) {
+      clearInterval(browseTimer);
+      btn.disabled = false; btn.innerHTML = 'Browse&hellip;';
+    }
+  }, 700);
+}
+
+function verdictInfo(r) {
+  if (!r) return { chip: vchip(null), meta: '' };
+  const bits = [];
+  if (r.at) bits.push('at ' + fmtAt(r.at));
+  if (r.durationMs != null) bits.push(fmtDur(r.durationMs));
+  let detail = (r.detail || '').toString().replace(/\s+/g, ' ');
+  if (detail.length > 140) detail = detail.slice(0, 140) + '&hellip;';
+  const meta = bits.join(' &middot; ') + (r.detail ? `<br><span style="color:var(--muted)">${esc(detail)}</span>` : '');
+  return { chip: vchip(r.verdict), meta };
+}
+
+function loadTools() {
+  return api('/api/tools').then(d => {
+    tools = d.tools || [];
+    $('serverState').textContent = 'server: ' + (d.serverState || '?') + (d.toolCount ? ` (${d.toolCount} tools)` : '');
+    $('toolCount').textContent = '';
+    const byCat = {};
+    for (const t of tools) { (byCat[t.category] = byCat[t.category] || []).push(t); }
+    const groups = $('groups');
+    groups.innerHTML = '';
+    for (const cat of Object.keys(byCat)) {
+      const h = document.createElement('h2'); h.textContent = cat; h.style.marginTop = '14px';
+      const wrap = document.createElement('div'); wrap.className = 'grid';
+      for (const t of byCat[cat]) {
+        const card = document.createElement('div'); card.className = 'card';
+        const vi = verdictInfo(t.result);
+        const srcChip = t.name.startsWith('tia_portal_') ? '<span class="src native">native</span>' : '<span class="src">upstream</span>';
+        const accChip = `<span class="src" style="background:#243b53;color:#93c5fd">${t.access}</span>`;
+        const dis = (t.result && (t.result.verdict === 'RUN')) ? 'disabled' : '';
+        const btn = t.needsArgs ? '' : `<button class="btn" ${dis} onclick="runOne('${t.name}', ${t.confirm ? 'true' : 'false'})">Run</button>`;
+        card.innerHTML = `<div class="top"><span class="name">${esc(t.title || t.name)}</span>${srcChip}${accChip}<span class="spacer"></span>${vi.chip}</div>
+          <div class="meta mono" style="font-size:10px;color:var(--muted)">${esc(t.name)}</div>
+          <div class="meta">${vi.meta || '&mdash;'}</div>
+          <div class="note" data-tip="${esc(t.note || '')}">${esc(t.summary || t.note || '')}</div>
+          <div class="row"><span class="statusline">${t.result && t.result.at ? fmtAt(t.result.at) : 'never run'}</span><span>${btn}</span></div>`;
+        wrap.appendChild(card);
+      }
+      groups.appendChild(h); groups.appendChild(wrap);
+    }
+    const sel = $('insTool');
+    if (sel.options.length !== tools.length) {
+      sel.innerHTML = tools.map(t => `<option value="${esc(t.name)}">${esc(t.title || t.name)} (${esc(t.name)})</option>`).join('');
+    }
+  });
+}
+
+async function runOne(name, confirm) {
+  if (confirm && !window.confirm(`Lifecycle tool "${name}" will be invoked. Continue?`)) return;
+  const r = await api('/api/probe/' + name, confirm ? { confirm: true } : {});
+  if (r.error) alert(r.error);
+  await Promise.all([loadResults(), loadTools()]);
+}
+async function runAll() {
+  const r = await api('/api/probe/all', {});
+  if (r.error) alert(r.error);
+  await Promise.all([loadResults(), loadTools()]);
+}
+async function runInspect() {
+  let args = {};
+  try { args = JSON.parse($('insArgs').value || '{}'); }
+  catch (e) { $('insStatus').innerHTML = '<span class="bad">invalid JSON args</span>'; return; }
+  const tool = $('insTool').value;
+  const r = await api('/api/inspect', { tool, args });
+  $('insStatus').textContent = r.queued ? ('queued: ' + tool) : ('error: ' + (r.error || '?'));
+  const check = setInterval(async () => {
+    const d = await api('/api/results');
+    const e = d.results[tool + '#inspect'] || d.results[tool];
+    if (e && e.response != null) { $('insOut').textContent = e.response; $('insDetails').open = true; clearInterval(check); }
+  }, 800);
+  setTimeout(() => clearInterval(check), 240000);
+}
+async function loadSchema() {
+  const t = tools.find(x => x.name === $('insTool').value);
+  $('insArgs').value = t && t.schema ? JSON.stringify(t.schema.required && t.schema.required.length ? { __note: 'required: ' + t.schema.required.join(', '), properties: t.schema.properties } : t.schema, null, 2) : '{}';
+}
+
+async function loadResults() {
+  const d = await api('/api/results');
+  for (const t of tools) { t.result = d.results[t.name]; }
+  const act = d.active;
+  $('activeInfo').innerHTML = act ? ('running: <b>' + esc(act.tool) + '</b> (' + fmtDur(act.elapsedMs) + ')' + (d.queued ? ' &middot; ' + d.queued + ' queued' : '')) : (d.queued ? d.queued + ' queued' : 'idle');
+  if (act && tools.find(t => t.name === act.tool)) { tools.find(t => t.name === act.tool).result = { verdict: 'RUN' }; }
+  const lg = $('log');
+  lg.innerHTML = (d.log || []).slice(-120).reverse().map(l =>
+    `<div><span class="t">${esc(fmtAt(l.at))}</span><span class="chip c-${esc(l.verdict)}">${esc(l.verdict)}</span> <b>${esc(l.tool)}</b> ${esc(l.message || '')}</div>`).join('');
+  const groups = $('groups');
+  // lightweight verdict refresh without rebuilding cards
+  for (const t of tools) {
+    if (t.result && t.result.verdict === 'RUN') t._dirty = true;
+  }
+}
+
+async function tick() {
+  $('clock').textContent = new Date().toLocaleTimeString();
+  try { await loadResults(); await loadTools(); } catch (e) { $('serverState').textContent = 'server: unreachable'; }
+}
+buildLegend();
+document.addEventListener('click', e => { const c = e.target.closest('[data-verdict]'); if (c) openVerdictModal(c.getAttribute('data-verdict')); });
+document.addEventListener('mouseover', e => { const el = e.target.closest('[data-tip]'); if (el) { const txt = el.getAttribute('data-tip'); if (txt) showTip(el, txt); } });
+document.addEventListener('mouseout', e => { if (e.target.closest('[data-tip]')) hideTip(); });
+$('modal').addEventListener('click', e => { if (e.target === $('modal')) closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+loadTia(); loadSecrets(); tick();
+setInterval(tick, 2000);
+setInterval(loadTia, 6000);
+setInterval(loadSecrets, 12000);
+</script>
+</body>
+</html>

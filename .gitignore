@@ -1,0 +1,41 @@
+﻿# Build artifacts - regenerate with the packaging step
+dist/*.zip
+dist/**/Install-TiaPortalMcp.exe
+
+# Automatic pre-edit project backups (large, machine-local)
+backups/
+
+# Machine-local probe artifacts (watch-table exports, live results)
+_ref/
+
+# Generated change-log baselines / action journals (project content, machine-local)
+change_log/
+dist/**/change_log/
+
+# Generated S7 snapshots and config backups
+s7_snapshot.json
+s7_restore.json
+*.json.bak
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Machine-local runtime state - never publish (per-machine allowlists, secrets, probes)
+allowed_projects.json
+project-secrets.json
+probe_*.json
+probe_dyn.ps1
+HANDOFF*.md
+
+# Project-specific diagnostics (exports of one specific machine program)
+fb9996_*.xml
+wt_template.xml
+dist/tia-portal-mcp/hmi_scripts/
+
+# Siemens documentation corpus (built locally; copyrighted - see scripts/siemens-docs/)
+tia_docs_full/
+
+# Vendored snap7 package (no license shipped with the vendored copy - see THIRD_PARTY_NOTICES.md)
+tools/s7/snap7/
+dist/tia-portal-mcp/tools/s7/snap7/
