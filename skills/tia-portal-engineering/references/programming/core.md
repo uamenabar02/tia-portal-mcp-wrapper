@@ -135,3 +135,78 @@ guessed NegatedContact part was rejected at import
 (importStage=unknown). Rule: copy element vocabulary verbatim from
 existing TIA exports of the same block type - never invent FlgNet
 element names.
+
+## 7. LAD and GRAPH authoring — what is (and is not) proven
+
+Measured on a demo project (V21):
+
+**LAD (ladder):**
+- Reading: `format=xml` FlgNet graph (Parts/Wires/Access symbols). ✓
+- Editing existing networks: operand/symbol swaps in the `.xml`
+  section apply and compile cleanly; the wrapper detects `.xml`
+  changes vs the live block and forwards the full document (earlier
+  `.s7dcl`-only forwarding silently dropped such edits — do not
+  reintroduce it).
+- Building new networks with boxes (timers, compare, MOVE, calls):
+  **not yet proven**. FlgNet element vocabulary must be copied
+  verbatim from real TIA exports of the same constructs — invented
+  element names are rejected at import (`importStage=unknown`).
+  Harvest patterns from a GUI-authored reference block before
+  attempting generated LAD at scale.
+
+**GRAPH (GRAFCET):**
+- Reading: `format=xml` only (single SimaticML document; Steps with
+  Actions/Supervisions as Token streams, transitions as
+  StepRef/TransitionRef nodes, conditions as FlgNet). Know-how
+  protected blocks lose the `.s7dcl` section (warning) but remain
+  fully readable/writable as XML.
+- Editing existing blocks: textual edits (step names, action token
+  literals) land and compile — **but the apply reports
+  `postcondition_failed` anyway** because import regenerates the
+  document, so the verification hash differs. For GRAPH, always
+  verify by re-read + compile; never trust the success flag alone,
+  and never blind-retry a "failed" GRAPH apply.
+- **Creating GRAPH FBs via `create_block` is broken upstream**
+  ("The CompileUnit of a GRAPH block should not be empty" — dryRun
+  previews fine). Create the GRAPH FB in the TIA GUI first (even a
+  minimal sequence), then edit via MCP.
+- Authoring whole new sequences (steps, alternate/parallel
+  divergences) by hand-written GRAPH XML is **not proven**; treat
+  as GUI-first with MCP surgical edits until a pattern library
+  harvested from real exports exists.
+
+Trial results (measured, demo project): structural FlgNet edits by
+hand — series contact insertion, parallel branch, negated-contact
+variants, and GRAPH step/transition insertion (topology-correct,
+renumbered, rewired) — are all **rejected at import**
+(`Block import did not complete`, importStage=unknown), while
+edits that only change existing elements (operand symbols, action
+tokens, literals) apply and compile cleanly. Conclusion: do not
+hand-author FlgNet/GRAPH topology from guessed patterns. Harvest
+exact patterns from GUI-authored reference blocks (export → diff →
+clone), and keep MCP edits to existing-structure mutations until
+such a pattern library exists. GRAPH applies additionally report a
+false `postcondition_failed` even when the edit landed (import
+regenerates the document) — always verify GRAPH outcomes by
+re-read + compile, never by the success flag.
+
+Final verdicts from the follow-up trials (same demo project):
+
+- **LAD via `.s7dcl` text: proven for rung-level edits.** Series
+  contact insertion, `I_Contact` negation, and adding a second TON
+  instance + call rung all applied and compiled clean (each verified
+  by re-read). Appending a whole new NETWORK was **not** proven
+  (apply reported failure; the marker substring pre-existed).
+  Reverts must also go through the `.s7dcl`-body replacement path —
+  re-applying a stale full document is rejected.
+- **GRAPH structural authoring: not viable by hand.** Adding a step
+  requires regenerating interface statics (per-step
+  `G7_StepPlus_V6` members) **and** RT_DATA offset/count regions —
+  a GUI step insertion diffs ~1,500 lines. Hand-cloned steps with
+  correct topology but incomplete interface regeneration are
+  rejected at import. GUI-first for new steps/sequences; MCP for
+  textual edits (step names, action tokens) with verify-by-read.
+- Apply success flags are unreliable in both directions for
+  LAD/GRAPH (false failures with landed edits, false successes with
+  dropped edits). The only trustworthy confirmation is compile +
+  re-read of the affected section.
