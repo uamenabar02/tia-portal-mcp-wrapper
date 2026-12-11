@@ -63,6 +63,12 @@ Expected layout: `<root>\en-US\INDEX.md`, per-book `index.csv` +
 Query craft: short subject terms (`TOF off-delay`, `scalar arrays`,
 `confirmation event`), product tokens (`RT Unified`, `STEP 7`,
 `S7-1500`), and version filters beat long natural-language questions.
+Mind panel family: titles search can surface classic-panel
+(Basic/Comfort) books above the RT Unified one for the same topic
+(measured: "scalar arrays" titles → Basic Panels book first). For
+Unified questions, prefer hits in RT Unified books and confirm with a
+fulltext phrase search (e.g. "only scalar arrays are supported" lands
+in *Configuring tags (RT Unified)*) before citing.
 Try EN synonyms when a term misses; German book titles exist in the
 catalog but the en-US corpus is the supported one here.
 

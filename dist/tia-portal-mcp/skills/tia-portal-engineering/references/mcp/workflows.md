@@ -32,9 +32,13 @@ the wrapper — see pitfalls).
 ```
 bind_project (exact path) -> plc_read (hash) -> plc_write dryRun=true
   -> inspect effects/guards -> plc_write apply (expectedContentHash)
-  -> plc_read again (new hash, verify change) -> compile_check (0 errors)
+  -> compile_check (0 errors) -> plc_read again (canonical post-compile hash)
   -> save_project ONLY on explicit instruction
 ```
+Compile before the verification re-read matters: a just-imported block's
+pre-compile XML export is source-only and its hash differs from the
+canonical post-compile document. Hashes are only stable at a fixed
+compile state (see pitfalls.md).
 
 Semantics that must be in your head:
 
@@ -53,7 +57,11 @@ Semantics that must be in your head:
 - Verification reads back content hash only — a hash match proves the
   write landed, compile proves it is valid. Both, in that order.
 - `dryRun=true` returns `phase: preview` with effects and **no**
-  elicitation prompt. Lifecycle dry runs likewise preview without
+  elicitation prompt. Preview validates schema/hash/planning only —
+  it does **not** compile-check content: syntactically broken code
+  previews successfully and fails at apply (fast, with import/compile
+  stage detail). Treat a broken apply as a committed broken state:
+  re-read for the fresh hash, restore, recompile. Lifecycle dry runs likewise preview without
   prompting; actual lifecycle calls in read-write need the form
   confirmation (`confirm: true`), answered locally by the wrapper.
 
@@ -141,7 +149,44 @@ Semantics that must be in your head:
   `tia_portal_password_status` reports presence/readability only.
   Never accept a password as a tool argument.
 
-## 8. Access modes in one breath
+## 8. Fast paths (measured on a V21 demo project, warm session)
+
+Per-call times below are warm-session medians from the Phase-3 sweep;
+cold spawn+bind adds ~3-5s once per session. Char counts are MCP
+response sizes (the token bill), not just document sizes.
+
+- **One warm session per task.** Spawn/initialize ~1.2s, first bind
+  ~3.3s; after that most reads are 0.1-1s. Never spawn a fresh server
+  per call — batch the work into one session.
+- **Batch independent reads** (`plc_read` up to 50 ops): ~0.56s/op in a
+  10-op batch vs ~0.77s/op as single calls (~25% saving, fewer round
+  trips). Watch the shared 180k response budget: split batches so the
+  summed documents stay well under it (a 10-block XML batch measured
+  162k chars — near the limit, with per-item omissions beyond it).
+- **Status:** `tia_portal_session` (0.8s, 726 chars) for routine state.
+  `get_project_status` was 2,054 chars on a fresh demo but grows with
+  project history (long-lived projects: many KB of history entries) —
+  call it only when you need that metadata.
+- **Browse:** depth-2 first (0.8s, 844 chars), then targeted deeper
+  reads. Full-depth single-shot (6,948 chars) beats paged follow
+  (10,398 chars, +50%) on small trees; page only when the tree is
+  large/unknown. Cursors are process-local — finish paging inside the
+  session that opened them.
+- **Compile:** block-scoped during iteration (~0.9-1.3s), PLC-scoped
+  before save (adds the safety-consistency scope lines). When
+  everything is up-to-date both are ~1s — scope choice is about
+  message noise, not speed.
+- **DryRun tax:** previewing an identical XML update cost 2.3s vs
+  5.2s to apply (~45% overhead). Mandatory for deletes, creates,
+  interface changes and first-write-in-session; optional for small
+  hash-verified logic edits — but remember dryRun never
+  compile-checks content (see pitfalls).
+- **Docs:** first search in a session pays ~4.5s catalog load;
+  subsequent titles searches ~0.3s. Batch your doc lookups early in
+  the session. Fulltext is ~4s — titles first, always. A docs page
+  read is instant but ~9.3k chars: read targeted pages only.
+
+## 9. Access modes in one breath
 
 `read-only`: 9-ish safest tools, zero mutation (docs tools included).
 `read-write`: + writes/compile/lifecycle (lifecycle prompts once each).

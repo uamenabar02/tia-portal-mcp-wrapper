@@ -74,3 +74,6 @@ Controlled via `tia_portal_plc_sim`: `compile` (delegates to upstream
    acceptable, no production machine in cycle unless explicitly ordered.
 3. Password legitimation available (stored password kind correct).
 4. User informed of exactly what will change on the device.
+5. Archiving (when planned) requires a **saved** project — TIA refuses
+   to archive with unsaved changes, even with saveBeforeArchive=false
+   (dryRuns preview fine and hide this).

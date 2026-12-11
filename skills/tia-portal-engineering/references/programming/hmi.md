@@ -80,3 +80,14 @@ Array/tag fundamentals, script API (`Tags()`, system functions),
 dynamization precedence, and faceplate interface binding rules are all
 version-sensitive. Search first (`../docs/query.md`, e.g. "Basics on
 arrays (RT Unified)", "Configuring tags") and cite book + page.
+
+## 7. PlcTag symbolic addressing limits
+
+`hmi_write create_tag` resolves `plcTag` at apply time (dryRun does
+not): symbolic DB-member paths (e.g. `DB_Name.Member`, with or without
+PLC/connection prefixes and quoting) were not resolvable on the demo
+project — `set_PlcTag` reports the controller tag not found even when
+the DB/member visibly exists. Working approaches: create the PLC tag
+in a **PLC tag table** first and reference that tag, use internal HMI
+tags where no PLC link is needed, or set the PlcTag in the TIA GUI.
+Always read the tag back after creating it.

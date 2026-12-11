@@ -126,3 +126,51 @@ before debugging a "mysterious" failure.
   ATC-class heuristics block the host process. Prefer the supported
   Openness Confirmation/Notification events (`-NoAutoApproveOpenness`
   hands dialogs back to a human).
+
+## Intermittent post-commit hangs (source apply, watch tables)
+
+- **Symptom:** a write (observed: `format=source` update on an existing
+  called FB; watch-table create/delete) blocks until the 5-minute
+  worker timeout or indefinitely, yet the change **committed**
+  (re-read shows it landed). The GUI may show TIA's own import progress
+  ("changes are being made…") during the block.
+- **Cause:** TIA-side progress/modal coupling in attached-GUI mode;
+  the Openness call sometimes does not return after committing.
+- **Rule:** prefer `format=xml` for updates to existing blocks (proven
+  fast path); source format remains fine for reads and for filling
+  newly created blocks. Bound every mutating call with a driver
+  timeout. On timeout: do not blind-retry — kill only the wedged
+  session's server process tree, start fresh (auto-rebind now recovers
+  the upstream binding), re-read to learn the true state, compile.
+- Native-tool wedges (watch create/delete) block the wrapper process
+  itself; killing the upstream worker does not unblock it — restart
+  that server instance and verify by listing in a fresh session.
+
+## Archive requires a saved project
+
+- **Symptom:** `archive_project` apply fails in <1s: "Operation is not
+  possible while project has unsaved changes, please save…".
+- **Rule:** save first (explicit user approval), then archive.
+  DryRuns preview fine on a dirty project and do not reveal this.
+
+## HMI create_tag plcTag resolution
+
+- **Symptom:** `hmi_write create_tag` previews fine, then apply fails:
+  `set_PlcTag … controller tag <path> was not found` for symbolic
+  DB-member paths (tried `DB.Name.Member`, `PLC.DB.Name.Member`,
+  quoted and connection-qualified forms on a demo project).
+- **Rule:** dryRun does not resolve `plcTag`. Prefer PLC **tag-table**
+  tags as the PlcTag source (create the PLC tag first), or internal
+  HMI tags; always read the tag back after apply.
+
+## Measured: the source-apply hang is intermittent, not systematic
+
+Follow-up measurements after the original 300s hang: identical-content
+`format=source` applies on the same existing block later succeeded in
+2.7s (`phase=applied, success=true`), as did a source fill of a newly
+created block (9.5s batch). Treat the hang as a rare first-import /
+verification stall: bounded timeout → fresh session (auto-rebind) →
+re-read → compile → continue. Do not conclude "source writes are
+broken" from one timeout, and do not retry blind — the import usually
+committed. XML-format updates remain the most predictable path
+(5.2s measured for an identical apply, 13.6s batch for a real change).

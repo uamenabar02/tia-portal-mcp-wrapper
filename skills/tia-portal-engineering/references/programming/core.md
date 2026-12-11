@@ -84,3 +84,23 @@ library instruction semantics (timers/counters/motion blocks), retentivity
 and startup behavior, memory-reserve/optimized-access rules, SCL
 instruction edge cases (e.g. `EXIT`/`CONTINUE` in loops, `REGION`),
 and any Openness member name. Query craft in `../docs/query.md`.
+
+## 6. Read format ≠ write format
+
+Measured on a demo project (V21): `plc_read format=source` is 5–15×
+fewer characters than `format=xml` for SCL blocks — prefer source for
+*reading* SCL FBs/DBs. For *writing*, prefer `format=xml` multi-file
+documents (edit the `.s7dcl` section; the wrapper forwards source
+sections): source-format applies to existing/called blocks can commit
+then hang in post-write verification until the worker timeout
+(see `../mcp/pitfalls.md`). Source-format fill *is* proven for newly
+created empty blocks (`create_block` has no content field — it creates
+an empty block; fill it with `update_block_logic`).
+
+Measured (demo project, warm session): reading one SCL FB cost
+0.6s / 3.2k chars as source vs 0.9s / 36.7k chars as XML (response
+envelope included). Writing the same block identical: XML apply
+5.2s, source apply 2.7s when it does not stall. Net policy: source
+for reading, XML for updating existing blocks, either for filling
+new blocks — always with the timeout/recovery protocol in
+`../mcp/pitfalls.md`.
