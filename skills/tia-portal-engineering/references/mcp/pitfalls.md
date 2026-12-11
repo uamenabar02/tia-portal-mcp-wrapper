@@ -36,9 +36,13 @@ before debugging a "mysterious" failure.
   per response. A value over budget is omitted whole, never cut — and
   without a hash it cannot be updated via `plc_write`.
 - **Rule:** raise at server start with env
-  `TIA_MCP_MAX_ITEM_CHARS` / `TIA_MCP_MAX_DOCUMENT_CHARS` (e.g. 300000 /
-  400000 for large FBs). Narrow reads (single block, no
-  `withDependencies`) before raising budgets.
+  `TIA_MCP_MAX_ITEM_CHARS` / `TIA_MCP_MAX_DOCUMENT_CHARS`, or the wrapper's
+  `-MaxItemChars` / `-MaxDocumentChars` server parameters (forwarded as
+  upstream CLI args). Upstream validates: item ≤ document, document
+  within 180000..1000000 — out-of-range values make upstream exit at
+  startup (the wrapper log now surfaces upstream stderr on merge
+  failure). Narrow reads (single block, no `withDependencies`) before
+  raising budgets.
 
 ## Elicitation (confirmations that can stall a server)
 

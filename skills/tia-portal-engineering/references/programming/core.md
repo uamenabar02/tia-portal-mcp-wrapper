@@ -104,3 +104,34 @@ envelope included). Writing the same block identical: XML apply
 for reading, XML for updating existing blocks, either for filling
 new blocks — always with the timeout/recovery protocol in
 `../mcp/pitfalls.md`.
+
+Scale amendment (measured, synthetic ~245k-char SCL FB): export sizes
+were **311k chars as source vs 13.5M chars as XML** — XML documents
+duplicate the program as compiled networks, so they hit the 1M
+document ceiling (hard upstream cap) long before source does. At that
+scale the XML path is not merely slower, it is *unusable at any
+budget setting* (reads omit, no hash, no writes). Decision matrix:
+
+| Block | Read | Write |
+|---|---|---|
+| SCL FB/FC/OB, xml doc fits budgets | source (small) | xml (reliable) |
+| SCL huge (source export >60k) | source, raised budgets | **source** (proven: 22.5s apply at 245k chars), raised budgets |
+| New empty block | — | source fill proven fast |
+| LAD FB small/medium | xml | xml, edit `.s7dcl` section only |
+| LAD/GRAPH xml doc >1M chars | — | **GUI territory**: no upstream setting admits the document; split the block or edit in TIA, then compile-verify via MCP |
+
+Raised budgets go through the wrapper's `-MaxItemChars` /
+`-MaxDocumentChars` (see `../mcp/pitfalls.md` for ranges); without
+them, blocks exporting >60k are omitted on read and have no hash —
+unwritable through `plc_write` at all.
+
+Pure-LAD network edits (measured): LAD networks live in the .xml
+section as FlgNet graph XML (Parts/Wires/Access symbols), not as
+text. The wrapper now detects .xml-section changes (compares against
+the live block) and forwards the FULL document for those; .s7dcl-only
+edits keep the fast source-section path. Symbol swaps (changing an
+Access operand) import cleanly. Invented element names do NOT: a
+guessed NegatedContact part was rejected at import
+(importStage=unknown). Rule: copy element vocabulary verbatim from
+existing TIA exports of the same block type - never invent FlgNet
+element names.
