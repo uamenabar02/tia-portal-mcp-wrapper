@@ -16,7 +16,11 @@ param(
     [string]$DocsRoot = "",
     [ValidateSet('user', 'project', 'local')][string]$Scope = 'user',
     [switch]$NoRegister,
-    [switch]$SkipVerify
+    [switch]$SkipVerify,
+    # Also install the tia-portal-engineering agent skill (SKILL.md + references)
+    # into the skills directory OpenCode reads (~\.agents\skills by default).
+    [switch]$InstallSkill,
+    [string]$SkillInstallDir = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -235,6 +239,27 @@ if (-not $SkipVerify) {
     }
 }
 
+# ---------------------------------------------------------------- 8b. skill (optional)
+$skillDestName = 'tia-portal-engineering'
+if ($InstallSkill) {
+    Write-Step 'Installing tia-portal-engineering skill'
+    $skillSrc = $null
+    foreach ($cand in @((Join-Path $PSScriptRoot "skills\$skillDestName"),
+                        (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) "skills\$skillDestName"))) {
+        if (Test-Path -LiteralPath (Join-Path $cand 'SKILL.md')) { $skillSrc = $cand; break }
+    }
+    if (-not $skillSrc) {
+        Write-Warn2 "skill not found (looked in dist\skills and repo-root skills\); install manually from the repository"
+    } else {
+        $skillsRoot = if (-not [string]::IsNullOrWhiteSpace($SkillInstallDir)) { $SkillInstallDir } else { Join-Path $env:USERPROFILE '.agents\skills' }
+        $skillDst = Join-Path $skillsRoot $skillDestName
+        if (Test-Path -LiteralPath $skillDst) { Remove-Item -LiteralPath $skillDst -Recurse -Force }
+        Copy-Item -LiteralPath $skillSrc -Destination $skillDst -Recurse -Force
+        Write-Ok "installed to $skillDst"
+        Write-Host "   Restart your MCP client to pick the skill up. For Claude Code, copy the same folder to %USERPROFILE%\.claude\skills\." -ForegroundColor DarkGray
+    }
+}
+
 # ---------------------------------------------------------------- 9. summary
 Write-Host "`n==============================================" -ForegroundColor White
 Write-Host ' Done' -ForegroundColor White
@@ -244,6 +269,7 @@ Write-Host " Workspace   : $WorkspaceRoot"
 Write-Host " Allowlist   : $allowFile"
 Write-Host " Access mode : $AccessMode$(if ($AccessMode -eq 'read-write') { ' (mutations are allowed; a project backup is taken before the first one)' } else { ' (every mutation is refused)' })"
 Write-Host " Docs        : $(if ($DocsRoot) { $DocsRoot } elseif (Test-Path (Join-Path $InstallDir 'docs')) { Join-Path $InstallDir 'docs' } else { 'none (drop the corpus in ' + (Join-Path $InstallDir 'docs') + ' or pass -DocsRoot)' })"
+Write-Host " Skill       : $(if ($InstallSkill) { Join-Path (if (-not [string]::IsNullOrWhiteSpace($SkillInstallDir)) { $SkillInstallDir } else { Join-Path $env:USERPROFILE '.agents\skills' }) $skillDestName } else { 'not installed (pass -InstallSkill)' })"
 Write-Host " Openness    : $(if ($apiDir) { $apiDir } else { 'not found' })"
 Write-Host " Upstream    : $(if ($upstreamOk) { 'ready' } else { 'missing (19 tools unavailable)' })"
 
