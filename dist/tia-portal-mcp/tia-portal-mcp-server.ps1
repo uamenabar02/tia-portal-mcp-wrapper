@@ -4490,6 +4490,17 @@ function Get-DocsRoot {
     if (-not [string]::IsNullOrWhiteSpace($DocsRoot)) { $cands += $DocsRoot }
     $cands += (Join-Path $script:workspaceRoot 'tia_docs_full')
     $cands += (Join-Path $script:workspaceRoot 'docs')
+    # Repo layout: when running the dist copy (dist\tia-portal-mcp\tia-portal-mcp-server.ps1),
+    # also find a corpus built at the repo root by scripts\siemens-docs (default <repo>\tia_docs_full).
+    # Check up to two ancestors: <dist>\tia_docs_full and <repo>\tia_docs_full.
+    try {
+        $ancestor = $script:workspaceRoot
+        foreach ($lvl in 1..2) {
+            $ancestor = Split-Path -Parent $ancestor
+            if ([string]::IsNullOrWhiteSpace($ancestor)) { break }
+            $cands += (Join-Path $ancestor 'tia_docs_full')
+        }
+    } catch { }
     if ($env:LOCALAPPDATA) { $cands += (Join-Path $env:LOCALAPPDATA 'TiaPortalMcp\docs') }
     foreach ($c in $cands) {
         if ([string]::IsNullOrWhiteSpace($c)) { continue }
@@ -4665,7 +4676,7 @@ function Format-DocsHit($cat, $page, $book, [int]$rank) {
 function Invoke-DocsSearch([string]$query, [int]$limit, [string]$mode, [string]$version, [int]$maxBooks) {
     $cat = Get-DocsCatalog
     if (-not $cat) {
-        return "No documentation corpus is configured. Set -DocsRoot (or the TIA_DOCS_ROOT environment variable) to a folder that contains INDEX.md, or drop the corpus in '$($script:workspaceRoot)\tia_docs_full'."
+        return "No documentation corpus is configured. Set -DocsRoot (or the TIA_DOCS_ROOT environment variable) to a folder that contains INDEX.md, build one with scripts\siemens-docs\ (default <repo>\tia_docs_full), or drop the corpus in '$($script:workspaceRoot)\tia_docs_full'."
     }
     $tokens = Get-SearchTokens $query
     if ($tokens.Count -eq 0) { return "Query '$query' is too short to search." }
@@ -4842,7 +4853,7 @@ function Resolve-DocsBook($cat, [string]$path) {
 function Invoke-DocsRead([string]$relPath, [string]$page, [int]$offset, [int]$limit) {
     $cat = Get-DocsCatalog
     if (-not $cat) {
-        return "No documentation corpus is configured. Set -DocsRoot (or TIA_DOCS_ROOT) to a folder containing INDEX.md."
+        return "No documentation corpus is configured. Set -DocsRoot (or TIA_DOCS_ROOT) to a folder containing INDEX.md, or build one with scripts\siemens-docs\."
     }
     if ([string]::IsNullOrWhiteSpace($relPath)) { return 'path is required.' }
 

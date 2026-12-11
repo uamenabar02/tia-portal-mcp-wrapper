@@ -109,7 +109,7 @@ network. The corpus is copyrighted Siemens documentation and is **not**
 redistributed in this repository (it is gitignored, ~4.5 GB). Build your own
 copy with the included scripts — see
 [`scripts\siemens-docs\README.md`](scripts/siemens-docs/README.md) — then
-point the server at it with `-DocsRoot` or `TIA_DOCS_ROOT`:
+point the server at it with `-DocsRoot` or `TIA_DOCS_ROOT` (a corpus at the repo root `tia_docs_full\` is also auto-detected when running either the root or the dist server):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\tia-portal-mcp-server.ps1 -DocsRoot C:\path\to\tia_docs_full

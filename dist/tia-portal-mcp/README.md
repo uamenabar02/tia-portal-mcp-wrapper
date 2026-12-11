@@ -207,6 +207,8 @@ variable, or by dropping it in one of these folders (first hit wins):
 ```
 <WorkspaceRoot>\tia_docs_full
 <WorkspaceRoot>\docs
+<WorkspaceRoot>\..\tia_docs_full   (dist parent - when running the dist copy)
+<WorkspaceRoot>\..\..\tia_docs_full (repo root - default output of scripts\siemens-docs)
 %LOCALAPPDATA%\TiaPortalMcp\docs
 ```
 
