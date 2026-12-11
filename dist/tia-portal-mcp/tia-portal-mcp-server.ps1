@@ -26,6 +26,12 @@ param(
     # en-US\INDEX.md). Also honours $env:TIA_DOCS_ROOT. Optional: without it the
     # docs_* tools report how to configure it.
     [string]$DocsRoot = "",
+    # Upstream response budgets (chars): forwarded to the bundled TiaMcpServer as
+    # --max-item-chars/--max-document-chars. Upstream validates item <= document,
+    # document within 180000..1000000; out-of-range values make upstream exit at
+    # startup (see wrapper log). 0 = upstream defaults (60000 / 180000).
+    [int]$MaxItemChars = 0,
+    [int]$MaxDocumentChars = 0,
     # Per-project PLC passwords, written by the dashboard (DPAPI, CurrentUser).
     # Used to answer TIA's online/download password legitimation prompts.
     [string]$SecretsPath = (Join-Path $env:LOCALAPPDATA 'TiaPortalMcp\project-secrets.json'),
@@ -409,9 +415,12 @@ function Start-TiaMcp {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $launch.FileName
     $mode = if ($script:readOnly) { 'read-only' } else { 'read-write' }
-    if ($launch.Dll) { $psi.Arguments = '"' + $launch.Dll + '" --access-mode ' + $mode }
-    else { $psi.Arguments = "--access-mode $mode" }
-    Write-Log 'INFO' "upstream: $($launch.FileName) --access-mode $mode"
+    $budgetArgs = ''
+    if ($MaxItemChars -gt 0) { $budgetArgs += " --max-item-chars $MaxItemChars" }
+    if ($MaxDocumentChars -gt 0) { $budgetArgs += " --max-document-chars $MaxDocumentChars" }
+    if ($launch.Dll) { $psi.Arguments = '"' + $launch.Dll + '" --access-mode ' + $mode + $budgetArgs }
+    else { $psi.Arguments = "--access-mode $mode" + $budgetArgs }
+    Write-Log 'INFO' "upstream: $($launch.FileName) --access-mode $mode$budgetArgs"
     $psi.UseShellExecute = $false
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
@@ -544,6 +553,38 @@ function Normalize-UpstreamArgs($toolName, $arguments) {
         $content = [string]$op.content
         $match = [regex]::Match($content, '--- FILE: [^\r\n]*\.s7dcl ---')
         if (-not $match.Success) { continue }
+        # Pure LAD/GRAPH networks live in the .xml section (FlgNet graph), not in
+        # .s7dcl. Forwarding only the .s7dcl tail would silently drop such edits
+        # (apply reports success, nothing changes). Compare the submitted .xml
+        # section with the live block's: if it differs, forward the FULL document.
+        $targetPath = if ($op.blockPath) { [string]$op.blockPath } elseif ($op.typePath) { [string]$op.typePath } else { '' }
+        $xmlDiffers = $false
+        if ($targetPath) {
+            try {
+                $probeOp = if ($opName -eq 'update_type_content') {
+                    @{ operationId = 'normalize-probe'; operation = 'get_type_content'; typePath = $targetPath; format = 'xml' }
+                } else {
+                    @{ operationId = 'normalize-probe'; operation = 'get_block_content'; blockPath = $targetPath; format = 'xml' }
+                }
+                $live = TiaMcp-ToolCall 'plc_read' @{ operations = @($probeOp) }
+                if ($live.success) {
+                    $ct = @($live.result.content) | Where-Object { $_.type -eq 'text' } | Select-Object -First 1
+                    $liveDoc = $ct.text | ConvertFrom-Json
+                    $liveContent = [string]$liveDoc.batch.operations[0].result.content
+                    if ($liveContent) {
+                        $lm = [regex]::Match($liveContent, '--- FILE: [^\r\n]*\.s7dcl ---')
+                        $liveXml = if ($lm.Success) { $liveContent.Substring(0, $lm.Index) } else { $liveContent }
+                        if ($content.Substring(0, $match.Index) -cne $liveXml) { $xmlDiffers = $true }
+                    } else {
+                        Write-Log 'WARN' "plc_write normalize: live read for '$targetPath' returned no content (omitted?); falling back to .s7dcl forwarding."
+                    }
+                }
+            } catch { Write-Log 'WARN' "plc_write normalize: live-read probe failed for '$targetPath': $($_.Exception.Message)" }
+        }
+        if ($xmlDiffers) {
+            Write-Log 'INFO' ("plc_write: .xml section differs from live block '{0}' (LAD/graph edit); forwarding FULL document ({1} chars) instead of .s7dcl tail." -f $targetPath, $content.Length)
+            continue
+        }
         $newContent = $content.Substring($match.Index)
         if ($newContent.Length -eq $content.Length) { continue }
         $op.content = $newContent
@@ -604,6 +645,12 @@ function Ensure-TiaMcpTools {
         Write-Log 'INFO' "upstream tools merged: $count"
     } catch {
         Write-Log 'ERROR' "upstream merge failed: $($_.Exception.Message)"
+        try {
+            if ($script:tiaStdErrTask -and $script:tiaStdErrTask.Wait(2000)) {
+                $se = ([string]$script:tiaStdErrTask.Result).Trim() -replace "`r`n", ' | '
+                if ($se) { Write-Log 'ERROR' ("upstream stderr: " + $se.Substring(0, [Math]::Min(600, $se.Length))) }
+            }
+        } catch { }
         Write-DebugLog ($_.Exception.StackTrace | Out-String)
     }
     $script:toolsRegistered = $true
@@ -2899,14 +2946,16 @@ Register-Tool 'tia_portal_plc_sim' 'PLCSIM Advanced integration control for the 
     $warnings = @()
 
     if ($operation -eq 'compile') {
-        if (-not $toolArgs.plcName) { $toolArgs.plcName = $null }
         $args = @{}
         if ($toolArgs.plcName) { $args['plcName'] = [string]$toolArgs.plcName }
         $r = Invoke-UpstreamTool 'compile_check' $args
         if (-not $r.success) { return (New-NativeFail 'runtime', "PLCSIM compile (via upstream compile_check) failed: $($r.error)") }
         $cr = $r.result
         $overall = 'unknown'
-        if ($cr -and $cr.value -and $cr.value.overallState) { $overall = [string]$cr.value.overallState }
+        try {
+            $ct = @($cr.content) | Where-Object { $_.type -eq 'text' } | Select-Object -First 1
+            if ($ct) { $doc = $ct.text | ConvertFrom-Json; if ($doc.result.value.overallState) { $overall = [string]$doc.result.value.overallState } }
+        } catch { }
         $out = @{ operation = 'compile'; compiled = $true; delegatedTo = 'compile_check'; overallState = $overall }
         $out['plcsim'] = @{ requiredInstance = 'PLCSIM Advanced instance for this project; CPU reachable at its configured IP (virtual Ethernet adapter mode - Softbus is not reachable by an S7 TCP client)' }
         return (New-NativeOk @{ operation = 'compile'; compiled = $true; delegatedTo = 'compile_check'; overallState = $overall } $warnings)
@@ -3433,6 +3482,12 @@ Register-Tool 'tia_portal_hmi_probe' 'Read-only inspection of a Unified HMI scre
                 foreach ($e in @($coll)) {
                     $info = @{ type = $e.GetType().FullName }
                     try { $info.name = [string]$e.Name } catch { }
+                    foreach ($pn in @('PropertyName', 'Tag', 'PlcTag', 'ScriptCode')) {
+                        try {
+                            $pp = $e.GetType().GetProperty($pn)
+                            if ($pp) { $pv = $pp.GetValue($e, $null); if ($null -ne $pv) { $info[$pn] = [string]$pv } }
+                        } catch { }
+                    }
                     try {
                         $av = @{}
                         foreach ($ai in $e.GetAttributeInfos()) {
