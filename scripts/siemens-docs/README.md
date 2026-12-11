@@ -48,7 +48,10 @@ tia_docs_full\
 
 Point the server at the corpus with `-DocsRoot <path>`, the `TIA_DOCS_ROOT`
 environment variable, or by dropping the corpus in `<WorkspaceRoot>\tia_docs_full`
-or `<WorkspaceRoot>\docs`. The server parses the page catalog once and caches
+or `<WorkspaceRoot>\docs`. A corpus at the repository root (`<repo>\tia_docs_full`,
+the default build output) is also auto-detected when running the dist server
+(`dist\tia-portal-mcp\tia-portal-mcp-server.ps1`). For an installed copy
+(`install.ps1`), pass `-DocsRoot <path>` at install time or set `TIA_DOCS_ROOT`. The server parses the page catalog once and caches
 it as TSV under `%LOCALAPPDATA%\TiaPortalMcp\cache`.
 
 ## INDEX_en-US.md
