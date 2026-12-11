@@ -1,0 +1,86 @@
+# PLC programming in TIA Portal
+
+How to change PLC software inside a TIA Portal project (via the MCP — tool
+mechanics in `../mcp/workflows.md`). Everything version-specific here is a
+pointer to verify in the official docs (`../docs/query.md`), not a fact to
+memorize.
+
+## 1. Read the project before editing it
+
+- Browse the tree first (`browse_project_tree`): device → PLC software →
+  program blocks / PLC tag tables / UDTs. Note the PLC name and its exact
+  block-group path format (`<PLC>/Blocks/...`); paths are case- and
+  name-exact, never guessed.
+- Read every block/DB/UDT you will touch **in the format you will write**
+  (hashes are format-specific). A read you did not take is a change you
+  cannot safely make.
+- Establish layout facts that gate strategy:
+  - **Optimized vs standard DB layout.** Optimized blocks/DBs are not
+    S7-readable from outside (live S7 access needs standard layout);
+    exports and SCL source still work. Check `MemoryLayout`-type
+    attributes via `tia_portal_db_member_probe` / block details when unsure.
+  - **Array indexing bases.** PLC arrays are commonly `Array[1..N]`
+    (1-based). HMI-side tags for array elements are 0-based — PLC element
+    `[k]` ↔ HMI index `k-1` is the documented mapping, **not a defect**.
+    Do not "correct" it.
+  - Who writes what: for every shared variable, identify the single
+    writer (PLC only / HMI only / PLC copies HMI scalars). Most
+    "impossible" data bugs are two writers racing (see HMI reference).
+
+## 2. SCL patterns that survive contact with reality
+
+- **State machines for multi-scan sequences.** Model load/save/handshake
+  sequences as an explicit step variable (`CASE #Step OF ...`) with:
+  a guarded entry condition, one action per step, and a **defined exit/
+  reset** (e.g. return to step 0 when the trigger clears). Avoid
+  edge-triggered one-shot copies spread across multiple networks — that is
+  how "the copy runs again while the operator is editing" races happen.
+- **Handshake discipline.** Request/acknowledge flags have one owner each:
+  the requester sets, the executor clears after completion. Never let two
+  networks (or PLC + HMI) set and clear the same flag.
+- **Copy whole structures atomically-ish.** For pool/array transfers,
+  copy in one network/step, not interleaved with the trigger logic.
+  Preserve source indices when compacting: writing `Index[j] := j` after
+  filtering loses the original identity — copy `Index[j] := Src.Index[i]`.
+- **Clear before fill** when a target array is rebuilt from a source list,
+  and bound loops by the actual element count, not the array maximum.
+- Keep code at the project's comment language and naming style; preserve
+  existing comments unless they become wrong.
+
+## 3. Block formats and the multi-file trap
+
+- `format=source` (S7DCL) is available only for **SCL-language
+  FB/FC/OB, global DBs and PLC data types**. LAD/FBD/STL blocks must use
+  `format=xml`.
+- A LAD block may still *carry* SCL source networks. Its `plc_read`
+  `format=xml` document is **multi-file**: `--- FILE: <Block>.xml ---`
+  (interface + compiled networks), `--- FILE: <Block>.s7dcl ---` (SCL
+  source), `--- FILE: <Block>.s7res ---` (multilingual texts).
+  Byte-identical re-import of the whole document works; **changed** SCL
+  must be imported as source sections only (`.s7dcl` + `.s7res`) so TIA
+  regenerates the XML interface/networks. Our wrapper's
+  `Normalize-UpstreamArgs` does this normalization — but
+  `expectedContentHash` must still be the hash of the **full** document
+  from `plc_read`. Full story: `../mcp/pitfalls.md`.
+- Never edit one section of a multi-file document and resubmit the whole
+  thing expecting a surgical import.
+
+## 4. Compile discipline
+
+- After any PLC structural change: `compile_check` (PLC or block scope)
+  until **0 errors**. Treat warnings introduced by your change as defects.
+- A compile failure after a content write usually means the imported
+  source disagrees with the interface (types, DB structure, optimized
+  access). Re-read the block (the written state is the truth), fix the
+  smallest surface, re-read for a fresh hash, retry — never stack edits
+  on a stale hash.
+- Safety programs compile as their own scope ("Compile safety program …"
+  in diagnostics); see `safety-online.md` before touching F-blocks.
+
+## 5. What to verify in the docs (examples)
+
+Search the corpus (version-filtered) before relying on memory for:
+library instruction semantics (timers/counters/motion blocks), retentivity
+and startup behavior, memory-reserve/optimized-access rules, SCL
+instruction edge cases (e.g. `EXIT`/`CONTINUE` in loops, `REGION`),
+and any Openness member name. Query craft in `../docs/query.md`.

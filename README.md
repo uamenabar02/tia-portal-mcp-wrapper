@@ -115,6 +115,25 @@ point the server at it with `-DocsRoot` or `TIA_DOCS_ROOT` (a corpus at the repo
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\tia-portal-mcp-server.ps1 -DocsRoot C:\path\to\tia_docs_full
 ```
 
+## Agent skill: `tia-portal-engineering`
+
+`skills/tia-portal-engineering/` is a self-contained agent skill (router
+`SKILL.md` + progressive-disclosure references) covering both programming
+in TIA Portal (PLC core, WinCC Unified HMI, safety/online/PLCSIM) and
+using this MCP to do it (workflows, pitfalls distilled from field
+experience, and the official-docs-first query discipline). Install it
+with the server:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File dist\tia-portal-mcp\install.ps1 -InstallSkill
+# copies to %USERPROFILE%\.agents\skills\tia-portal-engineering (override: -SkillInstallDir)
+```
+
+For Claude Code, copy the same folder to `%USERPROFILE%\.claude\skills\`.
+Restart your MCP client afterwards. The skill works whether or not the
+offline Siemens docs corpus is present (graceful fallback documented in
+`references/docs/query.md`).
+
 ## Safety model (summary)
 
 - **Allowlist, fail-closed:** only projects listed in `allowed_projects.json`

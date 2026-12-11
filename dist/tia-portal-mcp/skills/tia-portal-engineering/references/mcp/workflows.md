@@ -1,0 +1,148 @@
+# Using this MCP server — workflows
+
+`tia-portal-mcp-server.ps1` merges 19 upstream tools (the `TiaMcpServer`
+engine in `vendor/upstream/`) with native tools. Access mode is enforced
+twice (wrapper gate + upstream `--access-mode`): `read-only` refuses every
+mutation; `read-write` allows guarded writes and lifecycle/runs ask one
+elicitation confirmation per actual lifecycle call (answered locally by
+the wrapper — see pitfalls).
+
+## 0. Session anatomy
+
+- The server attaches by **exact project path** to a running TIA Portal
+  GUI instance (`bind_project`) or opens one itself (`open_project`,
+  lifecycle tools). It never attaches to "the first enumerated process"
+  and never guesses between multiple candidates (`target_ambiguous`
+  fails closed).
+- Only projects in the **allowlist** (`allowed_projects.json`, managed in
+  the dashboard; ship-shape copy in `allowed_projects.example.json`) can
+  be bound or mutated. An empty allowlist refuses everything.
+- **Attached vs owned:** binding to a GUI-open project is enough for
+  Openness writes (reads and writes both work); the GUI keeps ownership
+  of the files. `open_project` needs an environment that can launch/own
+  a TIA instance — if the worker dies instantly with no TIA process
+  appearing, have the user open TIA in the GUI and bind instead.
+- Health/diagnostics: `tia_portal_status` (environment + attachment),
+  `tia_portal_session` (bound project, unsaved flag, last save, counts),
+  `tia_portal_preflight` (S7/doctor checks). Run preflight when tools
+  error opaquely before debugging the project.
+
+## 1. The golden path for PLC content writes
+
+```
+bind_project (exact path) -> plc_read (hash) -> plc_write dryRun=true
+  -> inspect effects/guards -> plc_write apply (expectedContentHash)
+  -> plc_read again (new hash, verify change) -> compile_check (0 errors)
+  -> save_project ONLY on explicit instruction
+```
+
+Semantics that must be in your head:
+
+- `plc_write` takes up to 50 operations in caller order, stops at the
+  first failure, **never rolls back**, and may use objects created by
+  earlier items in the same call. After any failure: re-read before
+  retrying; never replay the batch blindly.
+- Content ops (`update_block_logic`, `update_type_content`) require
+  `content` + `expectedContentHash` from a `plc_read` of the same object
+  **in the same format**, same session. Drift → `state_changed` rejection.
+  Values omitted for size have no hash and cannot be written (see
+  budgets in pitfalls).
+- Guards block name collisions, `create_block` on existing blocks,
+  default-tag-table deletion and unreadable evidence before anything
+  runs; delete consequences and address overlaps are reported as info.
+- Verification reads back content hash only — a hash match proves the
+  write landed, compile proves it is valid. Both, in that order.
+- `dryRun=true` returns `phase: preview` with effects and **no**
+  elicitation prompt. Lifecycle dry runs likewise preview without
+  prompting; actual lifecycle calls in read-write need the form
+  confirmation (`confirm: true`), answered locally by the wrapper.
+
+## 2. Read workflows
+
+- `browse_project_tree`: paged snapshots with opaque cursors; cursors
+  are pinned to the binding (a rebind invalidates them).
+- `plc_read`: up to 50 independent ops (`get_block_content`,
+  `get_type_content`, `list_tag_tables`); `format=source|xml`;
+  `withDependencies=true` returns a multi-object context document that
+  is **not writable** (writes refuse multi-object sources).
+- `read_cross_references`: one target (block/type/tag/constant) or a
+  swept PLC/software-unit/folder. The tool for "who writes this tag?"
+- `get_project_status` / `compile_check`: structured result at
+  `result.value`; compiler errors set `success:false` with diagnostics
+  retained (MCP `isError:false`).
+
+## 3. HMI workflows
+
+- Upstream `hmi_read` (≤50 ops: devices, tags, connections, alarms,
+  screens/items, faceplates, scripts, `validate`) and `hmi_write`
+  (tag tables/tags/alarms, dryRun preview, stops at first failure).
+  Classic WinCC devices are listed but not readable.
+- Native: `tia_portal_hmi_probe` (item attributes + dynamization/event
+  compositions, recursive screen-group search),
+  `tia_portal_screen_item_write` (create/set/delete items),
+  `tia_portal_hmi_dynamization_write` (`Tag`/`ScriptCode`; `PlcTag`
+  read-only), `tia_portal_script_export`/`import`,
+  `tia_portal_design_screen` / `tia_portal_build_demo_screens` /
+  `tia_portal_screen_create` / `tia_portal_set_start_screen`,
+  `tia_portal_animate_screen`, `tia_portal_hmi_tag_usage`
+  (unused-tag analysis per table), `tia_portal_db_member_probe`
+  (DB member attributes, e.g. HMI access flags).
+- After structural HMI changes: run `validate` (via `hmi_read`) and
+  compile the HMI device in TIA.
+
+## 4. Hardware / network
+
+- `network_read`: `read_hardware_config`, `search_equipment_catalog`,
+  `list_network_objects`, `inspect_network_object`.
+- `network_write`: `add_network_device`, `configure_network_device`
+  (exact device/node + subnet/IO tuple — no first-match guessing),
+  `create_subnet`/`update_subnet`/`delete_subnet`. Sequential,
+  stop-on-first-failure, no rollback; re-read before retrying.
+- Large hardware reads: filter by `deviceName`; use cursor pagination
+  (`pageSize`/`cursor`) for `read_hardware_config`.
+
+## 5. VCI, libraries, watch tables, CAx
+
+- VCI (`vci_read`/`vci_write`, native bridge `tia_portal_vci`):
+  workspaces/mappings; **screens cannot be imported/exported** — script
+  modules (`.hmi.js`/`.hmi.yml`) only. Save the project to persist
+  workspaces/mappings.
+- Libraries: `library_read`/`library_write` upstream (global + project
+  libraries, type versions); native `tia_portal_library_list`.
+- Watch tables: `tia_portal_watch_table_list` / `_write`;
+  CAx: `tia_portal_cax_export` / `_import`; archive retrieve:
+  `tia_portal_retrieve_from_archive`.
+- Change journal: `tia_portal_change_log` baseline/diff — take a
+  baseline before large refactorings.
+
+## 6. Live S7 (no TIA GUI needed)
+
+- `tia_portal_s7_config` regenerates `tools/s7/s7_config.json` from the
+  bound project (every standard-layout DB + UDT flattened to dotted /
+  indexed paths with computed byte offsets; optimized DBs reported
+  skipped). IP/rack/slot and write policy survive regeneration.
+- `tia_portal_s7_debug` ops (`config`, `setip`, `read`, `watch`,
+  `snapshot`, `write`, `pulse`, `reset`, `diag`, `dump`) via the Python
+  client in `tools/s7/`. Writes are denied by default: `dryRun` default
+  true, exact-name `allow_write` lists, `require_reason` audit journal.
+  Requires PUT/GET access enabled, standard DB layout, PG communication.
+- The vendored Python `snap7` package is **not redistributed** (no license
+  shipped with it — see `THIRD_PARTY_NOTICES.md`); `s7_debug` needs a
+  compatible `snap7` package placed next to it. `tia_portal_preflight`
+  reports this.
+
+## 7. Dashboard & passwords
+
+- `dashboard.ps1` (launcher `start-tia-mcp.ps1`): browser GUI on
+  `127.0.0.1:8787` managing the allowlist and per-project passwords,
+  running probes through a child server process.
+- Password store: DPAPI (CurrentUser), ciphertext bound to the project
+  path as entropy, keys `plc` and `safety` kept strictly separate.
+  `tia_portal_password_status` reports presence/readability only.
+  Never accept a password as a tool argument.
+
+## 8. Access modes in one breath
+
+`read-only`: 9-ish safest tools, zero mutation (docs tools included).
+`read-write`: + writes/compile/lifecycle (lifecycle prompts once each).
+There is no mode that skips block guards.
