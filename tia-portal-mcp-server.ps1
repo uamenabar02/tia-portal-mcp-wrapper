@@ -587,7 +587,15 @@ function Ensure-TiaMcpTools {
             if ($t.PSObject.Properties['inputSchema'] -and $null -ne $t.inputSchema) {
                 $schema = $t.inputSchema   # pass the real schema through
             }
-            Register-Tool $t.name $t.description $schema {
+            $desc = [string]$t.description
+            $advisory = switch ($t.name) {
+                'plc_write' { ' WRAPPER ADVISORY: dryRun does NOT compile-check content (broken code previews success; apply fails fast with import/compile stages). Prefer format=xml for updates to existing blocks: format=source imports on existing/called blocks can commit but hang in post-write verification until the 5-minute worker timeout (the session binding is then lost - re-read and compile to learn the true state, never blind-retry). XML hashes are compile-state-dependent: compile after import, then re-read for the canonical hash.' }
+                'hmi_write' { ' WRAPPER ADVISORY: create_tag with a symbolic DB-member plcTag (e.g. DB_Name.Member) may fail at apply time (set_PlcTag cannot resolve it) although dryRun previews succeed. Prefer PLC tag-table tags as plcTag sources, or internal tags, and verify by reading the tag back.' }
+                'archive_project' { ' WRAPPER ADVISORY: TIA refuses to archive while the project has unsaved changes - save first (with explicit user approval), then archive.' }
+                default { '' }
+            }
+            $desc += $advisory
+            Register-Tool $t.name $desc $schema {
                 param($envCtx, $toolArgs, $toolName)
                 Invoke-UpstreamTool $toolName $toolArgs
             } $t.name
@@ -1027,6 +1035,7 @@ function Set-LegitimationPassword($cfg, [string]$stage) {
 # Upstream tools whose arguments carry a project path: each path-like argument
 # must match the allowlist exactly (fail-safe for open/create/bind/save-as/archive).
 $script:pathTools = @('bind_project', 'open_project', 'create_project', 'save_project_as', 'archive_project')
+$script:lastBoundProjectPath = ''
 
 function Test-UpstreamAccess($toolName, $toolArgs) {
     $allowed = Get-AllowedProjects
@@ -1070,8 +1079,35 @@ function Test-UpstreamAccess($toolName, $toolArgs) {
         $doc = $ct.text | ConvertFrom-Json
         $boundPath = [string]$doc.result.value.path
     } catch { return "Access denied: could not parse project status." }
-    if ([string]::IsNullOrWhiteSpace($boundPath)) { return "Access denied: no bound project. Allow a project in the dashboard, then bind_project or open_project." }
-    foreach ($p in $allowed) { if ($boundPath -like $p) { return $null } }
+    if ([string]::IsNullOrWhiteSpace($boundPath)) {
+        # The upstream worker may have restarted (crash/timeout) and lost its session
+        # binding. If this session previously verified a bound project that is still
+        # allowlisted, rebind it once instead of failing every subsequent call.
+        $remembered = [string]$script:lastBoundProjectPath
+        $rebound = $false
+        if (-not [string]::IsNullOrWhiteSpace($remembered)) {
+            foreach ($p in $allowed) {
+                if ($remembered -like $p) {
+                    try {
+                        $rb = TiaMcp-ToolCall 'bind_project' @{ projectPath = $remembered }
+                        if ($rb.success) {
+                            $st2 = TiaMcp-ToolCall 'get_project_status' @{}
+                            if ($st2.success) {
+                                $ct2 = @($st2.result.content) | Where-Object { $_.type -eq 'text' } | Select-Object -First 1
+                                $doc2 = $ct2.text | ConvertFrom-Json
+                                $boundPath = [string]$doc2.result.value.path
+                                $rebound = (-not [string]::IsNullOrWhiteSpace($boundPath))
+                                if ($rebound) { Write-Log 'WARN' "rebound project after lost worker session: $boundPath" }
+                            }
+                        }
+                    } catch { }
+                    break
+                }
+            }
+        }
+        if (-not $rebound) { return "Access denied: no bound project. Allow a project in the dashboard, then bind_project or open_project." }
+    }
+    foreach ($p in $allowed) { if ($boundPath -like $p) { $script:lastBoundProjectPath = $boundPath; return $null } }
     return "Access denied: bound project '$boundPath' is not in the allowed-projects list."
 }
 
@@ -1533,6 +1569,7 @@ function Get-WatchTableXmlEntries($table, [string]$kind) {
     if (-not (Test-Path $tmpDir)) { New-Item -ItemType Directory -Path $tmpDir | Out-Null }
     $safe = ($table.Name -replace '[^\w\.-]', '_')
     $file = New-Object System.IO.FileInfo((Join-Path $tmpDir ("$kind`_$safe.xml")))
+    if ($file.Exists) { $file.Delete() }
     $table.Export($file, [Siemens.Engineering.ExportOptions]::WithDefaults)
     [xml]$doc = Get-Content $file.FullName -Raw
     $entries = @()
@@ -1747,7 +1784,16 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
         } else { Add-Check 'tcp_102' $false 'No PLC IP configured' 'Run tia_portal_s7_debug setip <ip>' }
         $ok = @($checks | Where-Object { -not $_.ok }).Count -eq 0
         return (New-NativeOk @{ ok = $ok; ip = $ip; checks = @($checks) })
-    }    $cli = New-Object 'System.Collections.Generic.List[string]'
+    }    $connectOps = @('diag','read','watch','snapshot','write','pulse','reset','restore','dump')
+    if ($connectOps -contains $op) {
+        $cfgNow = $null
+        $cfgPathNow = Join-Path $PSScriptRoot 'tools\s7\s7_config.json'
+        if (Test-Path -LiteralPath $cfgPathNow) { try { $cfgNow = Get-Content -LiteralPath $cfgPathNow -Raw | ConvertFrom-Json } catch { } }
+        $ipNow = ''
+        if ($toolArgs.ip) { $ipNow = [string]$toolArgs.ip } elseif ($env:S7_PLC_IP) { $ipNow = [string]$env:S7_PLC_IP } elseif ($cfgNow -and $cfgNow.plc_ip) { $ipNow = [string]$cfgNow.plc_ip }
+        if (-not $ipNow) { return (New-NativeFail 'validation_error' 'No PLC IP configured. Run setip <ip> (tia_portal_s7_debug operation=setip) or tia_portal_s7_config, or pass ip.') }
+    }
+    $cli = New-Object 'System.Collections.Generic.List[string]'
     if ($op -eq 'setip') {
         if (-not $toolArgs.ip) { return (New-NativeFail 'validation_error' 'setip needs ip.') }
         [void]$cli.Add('setip'); [void]$cli.Add([string]$toolArgs.ip)
@@ -2054,7 +2100,7 @@ return (New-NativeOk @{ journalPath = $journal; total = $allEntries.Count; offse
         $json = $manifest | ConvertTo-Json -Depth 10
         [IO.File]::WriteAllText((Join-Path $dir 'manifest.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
         $errs = @($objects | Where-Object { $_.error })
-        return (New-NativeOk @{ baseline = $dir.Name; objectCount = $objects.Count; errorCount = $errs.Count; errors = @($errs | Select-Object -First 10 | ForEach-Object { "$($_.path): $($_.error)" }) })
+        return (New-NativeOk @{ baseline = (Split-Path $dir -Leaf); objectCount = $objects.Count; errorCount = $errs.Count; errors = @($errs | Select-Object -First 10 | ForEach-Object { "$($_.path): $($_.error)" }) })
     }
 
     # diff
@@ -2619,7 +2665,7 @@ Register-Tool 'tia_portal_db_member_probe' 'Read all Openness attributes of a DB
 } $null 'plc'
 
 # tia_portal_watch_table_write: table-level watch table operations
-Register-Tool 'tia_portal_watch_table_write' 'Create, delete, export or import PLC watch tables. V21 Openness no longer exposes programmatic watch-entry creation; use export/import XML round-trips for entries.' @{
+Register-Tool 'tia_portal_watch_table_write' 'Create, delete, export or import PLC watch tables. V21 Openness no longer exposes programmatic watch-entry creation; use export/import XML round-trips for entries. WARNING: create/delete can block for many minutes in attached-GUI mode even though the change commits; the session may wedge and need a restart - prefer dryRun previews, bound your timeouts, and verify the result by listing in a fresh session.' @{
     type = 'object'
     properties = @{
         operation = @{ type = 'string'; enum = @('create', 'delete', 'export', 'import'); description = 'Table-level operation.' }
@@ -2642,6 +2688,7 @@ Register-Tool 'tia_portal_watch_table_write' 'Create, delete, export or import P
             if (-not $toolArgs.tableName) { return (New-NativeFail 'validation_error' 'tableName is required for create.') }
             $exists = @($tables | Where-Object { $_.Name -eq $toolArgs.tableName }) | Select-Object -First 1
             if ($exists) { return (New-NativeFail 'validation_error' "watch table '$($toolArgs.tableName)' already exists.") }
+            if ($toolArgs.dryRun) { return (New-NativeOk @{ operation = 'create'; plc = [string]$plc.Name; table = [string]$toolArgs.tableName; dryRun = $true; wouldCreate = $true; changed = $false }) }
             $t = $tables.Create([string]$toolArgs.tableName)
             return (New-NativeOk @{ operation = 'create'; plc = [string]$plc.Name; table = [string]$t.Name; saved = $false; note = 'Held in memory. Call save_project to persist.' })
         }
@@ -2661,9 +2708,11 @@ Register-Tool 'tia_portal_watch_table_write' 'Create, delete, export or import P
             $t = @($tables | Where-Object { $_.Name -eq $toolArgs.tableName }) | Select-Object -First 1
             if (-not $t) { return (New-NativeFail 'validation_error' "watch table '$($toolArgs.tableName)' not found.") }
             $full = Assert-UnderRoot $toolArgs.filePath 'filePath'
+            if ($toolArgs.dryRun) { return (New-NativeOk @{ operation = 'export'; table = [string]$t.Name; file = $full; dryRun = $true; wouldExport = $true; changed = $false }) }
             $parent = Split-Path $full -Parent
             if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent | Out-Null }
             $file = New-Object System.IO.FileInfo($full)
+            if ($file.Exists) { $file.Delete() }
             $t.Export($file, [Siemens.Engineering.ExportOptions]::WithDefaults)
             return (New-NativeOk @{ operation = 'export'; table = [string]$t.Name; file = $full; sizeBytes = $file.Length })
         }
@@ -2671,6 +2720,7 @@ Register-Tool 'tia_portal_watch_table_write' 'Create, delete, export or import P
             if (-not $toolArgs.filePath) { return (New-NativeFail 'validation_error' 'filePath is required for import.') }
             $full = Assert-UnderRoot $toolArgs.filePath 'filePath'
             if (-not (Test-Path $full)) { return (New-NativeFail 'validation_error' "file '$full' does not exist.") }
+            if ($toolArgs.dryRun) { return (New-NativeOk @{ operation = 'import'; plc = [string]$plc.Name; file = $full; dryRun = $true; wouldImport = $true; changed = $false }) }
             $tables.Import((New-Object System.IO.FileInfo($full)), [Siemens.Engineering.ImportOptions]::Override)
             return (New-NativeOk @{ operation = 'import'; plc = [string]$plc.Name; file = $full; saved = $false; note = 'Held in memory. Call save_project to persist.' })
         }
@@ -3220,10 +3270,16 @@ Register-Tool 'tia_portal_set_start_screen' 'Set the HMI start screen (the scree
     $name = [string]$toolArgs.screenName
     if (-not (@($hmi.Screens | Where-Object { $_.Name -eq $name }).Count)) { return (New-NativeFail 'validation_error' "screen '$name' not found.") }
     $tried = @()
-    try { $hmi.StartScreen = $name; return (New-NativeOk @{ screen = $name; via = 'property'; saved = $false }) }
-    catch { $tried += "property: $($_.Exception.Message)" }
-    try { $hmi.SetAttribute('StartScreen', $name); return (New-NativeOk @{ screen = $name; via = 'attribute'; saved = $false }) }
-    catch { $tried += "attribute: $($_.Exception.Message)" }
+    $rs = $null
+    try { $rs = $hmi.RuntimeSettings } catch { $tried += "runtimeSettings: $($_.Exception.Message)" }
+    if ($rs) {
+        $prev = ''
+        try { $prev = [string]$rs.GetAttribute('StartScreen') } catch { }
+        try { $rs.StartScreen = $name; return (New-NativeOk @{ screen = $name; previous = $prev; via = 'runtimeSettings.property'; saved = $false }) }
+        catch { $tried += "runtimeSettings.property: $($_.Exception.Message)" }
+        try { $rs.SetAttribute('StartScreen', $name); return (New-NativeOk @{ screen = $name; previous = $prev; via = 'runtimeSettings.attribute'; saved = $false }) }
+        catch { $tried += "runtimeSettings.attribute: $($_.Exception.Message)" }
+    }
     return (New-NativeFail 'runtime' ("Could not set the start screen. " + ($tried -join ' | ')))
 } $null 'hmi'
 
@@ -3267,7 +3323,9 @@ Register-Tool 'tia_portal_hmi_probe' 'Read-only inspection of a Unified HMI scre
     $out = @{}
 
     $tables = @()
+    $targetedProbe = ($toolArgs.screenName -and $toolArgs.itemName) -or $toolArgs.listTypes -or $toolArgs.describeType -or $toolArgs.hmiAttributes -or $toolArgs.deviceAttributes
     try {
+      if (-not $targetedProbe) {
         foreach ($tt in @($hmi.TagTables)) {
             $tags = @()
             foreach ($tg in @($tt.Tags)) {
@@ -3276,12 +3334,15 @@ Register-Tool 'tia_portal_hmi_probe' 'Read-only inspection of a Unified HMI scre
             }
             $tables += @{ name = [string]$tt.Name; tags = $tags }
         }
+      }
     } catch { $out.tagTablesError = $_.Exception.Message }
     $out.tagTables = $tables
 
     $conns = @()
     try {
+      if (-not $targetedProbe) {
         foreach ($c in @($hmi.Connections)) { $conns += @{ name = [string]$c.Name; attributes = (Get-AttributeMap $c) } }
+      }
     } catch { $out.connectionsError = $_.Exception.Message }
     $out.connections = $conns
 
