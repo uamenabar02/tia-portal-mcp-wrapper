@@ -138,7 +138,12 @@ $script:projectMutatingTools = @(
     'tia_portal_watch_table_write',
     'tia_portal_cax_import',
     'tia_portal_retrieve_from_archive',
-    'tia_portal_device_delete'
+    'tia_portal_device_delete',
+    'tia_portal_hmi_dynamization_write',
+    'tia_portal_screen_create',
+    'tia_portal_build_demo_screens',
+    'tia_portal_set_start_screen',
+    'tia_portal_save'
 )
 # Native tools that change machine/simulator state but not the project.
 $script:machineMutatingTools = @('tia_portal_plc_sim', 'tia_portal_online')
@@ -150,7 +155,8 @@ $script:onlineReadOnlyOps = @('state', 'interfaces')
 # second, clearer gate in front of it.
 $script:upstreamMutatingTools = @(
     'network_write', 'plc_write', 'hmi_write', 'vci_write',
-    'create_project', 'save_project', 'save_project_as'
+    'create_project', 'save_project', 'save_project_as',
+    'archive_project', 'close_project', 'open_project'
 )
 
 # Returns 'project', 'machine', or $null (read-only safe).
@@ -181,6 +187,23 @@ function Test-MutationKind($name, $toolArgs) {
         }
         Write-DebugLog "mutation: $name op='$op' -> machine"
         return 'machine'
+    }
+    # Arg-sensitive native tools: mutating only for specific operations.
+    if ($name -eq 'tia_portal_vci') {
+        $op = [string](Get-ArgValue $toolArgs 'operation')
+        if (@('create', 'export', 'sync_out', 'sync_in', 'delete_mapping', 'delete_workspace') -contains $op) { return 'project' }
+        return $null
+    }
+    if ($name -eq 'tia_portal_safety_login') {
+        $op = [string](Get-ArgValue $toolArgs 'operation')
+        if ($op -and $op -ne 'status') { return 'machine' }
+        return $null
+    }
+    if ($name -eq 'tia_portal_s7_debug') {
+        $op = [string](Get-ArgValue $toolArgs 'operation')
+        $dry = Get-ArgValue $toolArgs 'dryRun'
+        if ((@('write', 'pulse', 'reset', 'restore') -contains $op) -and ($dry -ne $true)) { return 'machine' }
+        return $null
     }
     return $null
 }
