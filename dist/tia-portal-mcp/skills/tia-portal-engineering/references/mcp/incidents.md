@@ -100,3 +100,11 @@ GRAPH BranchRef/AltBegin/SimBegin wiring with tested build rules.
 |---|---|---|---|---|---|
 | 46 | MCP could only read all variables or one `--filter` substring; `s7_debug.py` itself already supports multiple names | Wrapper schema/handler never exposed CLI `names`, and CLI output was text only | Added `names` (array) + `structured` to `tia_portal_s7_debug`; forwarded as positional names for read/watch/snapshot and `--json` for machine-readable output; `name` falls back to `names[0]` for write/pulse | read with 2 names + structured reached the TCP connect (argparse clean); config still works | FIXED |
 | 47 | S7 connect failures leaked a raw Python traceback to the AI | `connect()` exception uncaught in `s7_debug.main` | Catch and emit a clean `Cannot connect to PLC at <ip>:102 - <reason>` runtime error | typed failure returned from MCP | FIXED |
+
+## 2026-12-17 — Watch-table generator implementation findings
+
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 48 | `watch_table_list` reported `entries=[]` for every table although the cached XML contained 16/3 entries | SimaticML element names are fully qualified (`SW.WatchAndForceTables.PlcWatchTableEntry`); XPath matched only the short `local-name()` | Use `contains(local-name(),"PlcWatchTableEntry")` / `PlcForceTableEntry` in `Get-WatchTableXmlEntries` | fresh-session list: MotorWatch 16 entries, generated table 3 entries | FIXED |
+| 49 | New TCP single-adapter instance `PLC_1_WATCH` connected at TCP 102 but CPU was STOP and DB3/DB4 did not exist | Instance created fresh without a program download (mode change itself does not erase a program, but this was a new instance) | User must download MotorDemo to that instance from TIA GUI before live S7 reads; MCP cannot download for an attached GUI | `s7 diag`: CPU1500 (PLCSIM), state STOP, DB reads 0x0a | PROCEDURE |
+| 50 | All `s7_debug` calls failed with "property 'name' not found" after adding a `names[0]` fallback | JSON toolArgs PSCustomObject is read-only; assigning `$toolArgs.name` throws | Compute `$effectiveName` locally and use it for policy checks and CLI args; never assign to toolArgs | diag/read/generate flows succeeded after fix | FIXED |

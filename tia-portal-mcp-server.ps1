@@ -1681,7 +1681,8 @@ function Get-WatchTableXmlEntries($table, [string]$kind) {
     $table.Export($file, [Siemens.Engineering.ExportOptions]::WithDefaults)
     [xml]$doc = Get-Content $file.FullName -Raw
     $entries = @()
-    foreach ($n in $doc.SelectNodes('//*[local-name()="PlcWatchTableEntry" or local-name()="PlcForceTableEntry"]')) {
+    # SimaticML names are fully qualified (SW.WatchAndForceTables.PlcWatchTableEntry).
+    foreach ($n in $doc.SelectNodes('//*[contains(local-name(),"PlcWatchTableEntry") or contains(local-name(),"PlcForceTableEntry")]')) {
         $attrs = @{}
         $al = $n.SelectSingleNode('AttributeList')
         if ($al) { foreach ($a in $al.ChildNodes) { if ($a.NodeType -eq 'Element') { $attrs[$a.Name] = $a.InnerText } } }
@@ -1794,8 +1795,10 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
     $pyCmd = Get-Command 'python.exe' -ErrorAction SilentlyContinue
     if (-not $pyCmd) { return (New-NativeFail 'environment' 'python.exe not found on PATH.') }
     $op = [string]$toolArgs.operation
-    if (-not $toolArgs.name -and @($toolArgs.names).Count -gt 0) {
-        $toolArgs.name = [string]@($toolArgs.names)[0]
+    # JSON toolArgs are read-only: compute an effective name locally instead.
+    $effectiveName = [string]$toolArgs.name
+    if (-not $effectiveName -and @($toolArgs.names).Count -gt 0) {
+        $effectiveName = [string]@($toolArgs.names)[0]
     }
     $mutating = @('write','pulse','reset','restore') -contains $op
     $dry = $true
@@ -1811,7 +1814,7 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
         if (-not $dry) {
             $allowed = @()
             if ($cfgLocal -and $cfgLocal.allow_write) { $allowed = @($cfgLocal.allow_write) }
-            $targetName = [string]$toolArgs.name
+            $targetName = $effectiveName
             if ($op -eq 'reset') { $targetName = 'Ack,MotorEnable' }
             foreach ($candidate in ($targetName -split ',')) {
                 $candidate = $candidate.Trim()
@@ -1924,8 +1927,8 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
             'read' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } } }
             'watch' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } } }
             'snapshot' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } } }
-            'write' { if (-not $toolArgs.name -or $null -eq $toolArgs.value) { return (New-NativeFail 'validation_error' 'write needs name and value.') }; [void]$cli.Add([string]$toolArgs.name); [void]$cli.Add([string]$toolArgs.value) }
-            'pulse' { if (-not $toolArgs.name) { return (New-NativeFail 'validation_error' 'pulse needs name.') }; [void]$cli.Add([string]$toolArgs.name); if ($toolArgs.seconds) { [void]$cli.Add([string]$toolArgs.seconds) } }
+            'write' { if (-not $effectiveName -or $null -eq $toolArgs.value) { return (New-NativeFail 'validation_error' 'write needs name and value.') }; [void]$cli.Add($effectiveName); [void]$cli.Add([string]$toolArgs.value) }
+            'pulse' { if (-not $effectiveName) { return (New-NativeFail 'validation_error' 'pulse needs name.') }; [void]$cli.Add($effectiveName); if ($toolArgs.seconds) { [void]$cli.Add([string]$toolArgs.seconds) } }
             'watch' { if ($toolArgs.interval) { [void]$cli.Add('--interval'); [void]$cli.Add([string]$toolArgs.interval) }; if ($toolArgs.count) { [void]$cli.Add('--count'); [void]$cli.Add([string]$toolArgs.count) }; if ($toolArgs.delta) { [void]$cli.Add('--delta') }; if ($toolArgs.baseline) { [void]$cli.Add('--baseline'); [void]$cli.Add([string]$toolArgs.baseline) } }
             'snapshot' { if ($toolArgs.file) { [void]$cli.Add('--file'); [void]$cli.Add([string]$toolArgs.file) } }
             'restore' { if ($toolArgs.file) { [void]$cli.Add('--file'); [void]$cli.Add([string]$toolArgs.file) } }
@@ -2843,6 +2846,60 @@ Register-Tool 'tia_portal_watch_table_write' 'Create, delete, export or import P
         }
         default { return (New-NativeFail 'validation_error' "operation '$op' is not supported (create, delete, export, import).") }
     }
+} $null 'project'
+
+# tia_portal_watch_table_generate: build a SimaticML watch table from s7_config
+# variables and import it into the bound PLC (V21 has no programmatic entry API).
+Register-Tool 'tia_portal_watch_table_generate' 'Generate a watch table from s7_config variables and import it into the bound PLC. Provide tableName + variables (symbolic names or short names from s7_config.json). dryRun previews without mutation. Held in memory until save_project.' @{
+    type = 'object'
+    properties = @{
+        tableName = @{ type = 'string'; description = 'Name of the watch table to create.' }
+        variables = @{ type = 'array'; items = @{ type = 'string' }; description = 'Variables from s7_config.json (full names or short names).' }
+        plcName = @{ type = 'string'; description = 'Optional PLC name (defaults to first PLC).' }
+        outputFile = @{ type = 'string'; description = 'Optional XML path inside the workspace root; default _ref/watch-<table>.xml.' }
+        dryRun = @{ type = 'boolean'; description = 'Preview without importing.' }
+    }
+    required = @('tableName', 'variables')
+} {
+    param($envCtx, $toolArgs)
+    $tableName = [string]$toolArgs.tableName
+    if ([string]::IsNullOrWhiteSpace($tableName)) { return (New-NativeFail 'validation_error' 'tableName is required.') }
+    $vars = @($toolArgs.variables | Where-Object { $_ })
+    if ($vars.Count -eq 0) { return (New-NativeFail 'validation_error' 'variables must contain at least one name.') }
+    $pyCmd = Get-Command 'python.exe' -ErrorAction SilentlyContinue
+    if (-not $pyCmd) { return (New-NativeFail 'environment' 'python.exe not found on PATH.') }
+    $helper = Join-Path $PSScriptRoot 'tools\s7\generate_watch_table.py'
+    if (-not (Test-Path -LiteralPath $helper)) { return (New-NativeFail 'environment' "watch-table helper not found: $helper") }
+    $outPath = if ($toolArgs.outputFile) { [string]$toolArgs.outputFile } else { Join-Path $script:workspaceRoot ("_ref\watch-" + ($tableName -replace '[^\w.-]', '_') + ".xml") }
+    $full = Assert-UnderRoot $outPath 'outputFile'
+    $parent = Split-Path $full -Parent
+    if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $cli = @('"' + ($helper -replace '"','\"') + '"', '--table-name', '"' + ($tableName -replace '"','\"') + '"',
+             '--output', '"' + ($full -replace '"','\"') + '"')
+    foreach ($v in $vars) { $cli += '"' + ([string]$v -replace '"','\"') + '"' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $pyCmd.Source
+    $psi.Arguments = $cli -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try { [void]$proc.Start() } catch { return (New-NativeFail 'environment' "cannot start generator: $($_.Exception.Message)") }
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $stderr = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { return (New-NativeFail 'validation_error' (($stderr -replace '\r?\n', ' ').Trim())) }
+    if (-not (Test-Path -LiteralPath $full)) { return (New-NativeFail 'environment' "generator produced no XML at $full") }
+    if ($toolArgs.dryRun) {
+        return (New-NativeOk @{ table = $tableName; file = $full; variables = $vars; dryRun = $true; wouldImport = $true; changed = $false })
+    }
+    $plcs = Get-PlcSoftwares $envCtx.project $toolArgs.plcName
+    if ($plcs.Count -eq 0) { return (New-NativeFail 'validation_error' 'No matching PLC found in the bound project.') }
+    $tables = $plcs[0].WatchAndForceTableGroup.WatchTables
+    try { $tables.Import((New-Object System.IO.FileInfo($full)), [Siemens.Engineering.ImportOptions]::Override) }
+    catch { return (New-NativeFail 'engineering_rejected' $_.Exception.Message) }
+    return (New-NativeOk @{ table = $tableName; file = $full; variables = $vars; saved = $false; note = 'Held in memory. Call save_project to persist.' })
 } $null 'project'
 
 # tia_portal_cax_import: import a CAx file into the project

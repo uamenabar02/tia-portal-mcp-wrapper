@@ -231,3 +231,11 @@ GUI → verify via `watch_table_list` in a fresh session.
 
 Never write live values to a real CPU without explicit instruction;
 keep the dryRun/allowlist/journal/restore policy intact.
+
+`**tia_portal_watch_table_generate**` is the one-call generator: pass
+`tableName` + `variables` (full or short names from `s7_config.json`);
+it emits SimaticML from `tools/s7/generate_watch_table.py` and imports it
+via the same Openness path. Verified: dryRun preview, apply, and
+`watch_table_list` showing all three entries in a fresh session.
+`watch_table_list` itself was fixed to parse the fully-qualified
+SimaticML element names (incident #48).
