@@ -616,10 +616,48 @@ function Normalize-UpstreamArgs($toolName, $arguments) {
     return $arguments
 }
 
+# Pre-flight guards for upstream calls whose failure would otherwise only show
+# up after a partial apply (hmi_write create_tag symbolic plcTag, incident #23).
+function Test-UpstreamWriteArgs($toolName, $arguments) {
+    if ($toolName -ne 'hmi_write' -or $null -eq $arguments -or $null -eq $arguments.operations) { return $null }
+    foreach ($op in @($arguments.operations)) {
+        if ([string]$op.operation -ne 'create_tag') { continue }
+        $pt = [string]$op.plcTag
+        if ($pt -and $pt -match '\.') {
+            return "validation_error: create_tag with a dotted/symbolic plcTag '$pt' is not resolved by upstream (set_PlcTag fails at apply while dryRun previews fine). Use a PLC tag-table tag (simple name), an internal HMI tag, or set the PlcTag in the TIA GUI."
+        }
+    }
+    return $null
+}
+
+function Test-TransientBindFailure($toolName, $r) {
+    if ($toolName -ne 'bind_project' -or $null -eq $r -or $r.success) { return $false }
+    try {
+        $ct = @($r.result.content) | Where-Object { $_.type -eq 'text' } | Select-Object -First 1
+        if (-not $ct) { return $false }
+        $doc = $ct.text | ConvertFrom-Json
+        $f = $doc.result.failure
+        if (-not $f -or [string]$f.status -ne 'failed') { return $false }
+        $m = [string]$f.message
+        # First Openness attach can time out on the access dialog; a second attempt
+        # immediately afterwards succeeds (incidents #40/#4). Retry only this class.
+        return ($m -match 'Security error|timed out|worker_operation_failed')
+    } catch { return $false }
+}
+
 function Invoke-UpstreamTool($toolName, $arguments) {
     $normalized = Normalize-UpstreamArgs $toolName $arguments
+    $guard = Test-UpstreamWriteArgs $toolName $normalized
+    if ($guard) { return @{ success = $false; error = $guard } }
     $r = TiaMcp-ToolCall $toolName $normalized
     if ($r.success) { return @{ success = $true; result = $r.result } }
+    if (Test-TransientBindFailure $toolName $r) {
+        Write-Log 'WARN' 'bind_project hit a transient first-attach failure; retrying once in 2s'
+        Start-Sleep -Seconds 2
+        $r2 = TiaMcp-ToolCall $toolName $normalized
+        if ($r2.success) { return @{ success = $true; result = $r2.result } }
+        return @{ success = $false; error = $r2.error }
+    }
     return @{ success = $false; error = $r.error }
 }
 

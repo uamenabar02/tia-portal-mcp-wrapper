@@ -85,6 +85,11 @@ behaviors confirmed, no mutations, one new incident).
 rung vocabulary (parallel wires, NE_Contact, MOVE, TON, S/R coils) and the
 GRAPH BranchRef/AltBegin/SimBegin wiring with tested build rules.
 
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 44 | First `bind_project` in a fresh session failed with "Security error / timed out" (#40 recurrence) | First-attach Openness dialog timing | `Invoke-UpstreamTool` now retries **bind_project once** after 2s only for `worker_operation_failed` messages matching Security error/timed out; logs WARN | normal bind still succeeds; transient path not reproducible on demand | FIXED |
+| 45 | `hmi_write create_tag` with dotted `plcTag` failed at apply while dryRun previewed success (#23) | Upstream `set_PlcTag` cannot resolve symbolic DB-member paths | Wrapper pre-flight guard rejects dotted/symbolic `plcTag` with a validation_error naming the three working alternatives, before any mutation; plain tags unaffected | guarded call rejected in 8s with typed error; plain-tag dryRun still previews | FIXED |
+
 ## 2026-11 — Original material-pool case (closed)
 
 - Material-pool IO fields blank/brown: root cause was a PLC-side write/write race in a recipes FB plus the field's own BackColor script; fixed in the PLC with a guarded state machine and index-preserving copy. The apparent off-by-one between PLC and HMI element indices is the documented 1-based PLC / 0-based HMI mapping, **not** a bug. No HMI change was needed. Generic pattern details are in `../programming/hmi.md`; no recurrence.
