@@ -273,21 +273,32 @@ force tables for web server and PLC display" (page 252) for the
 
 Channels are not created by the tool, they are created in the project:
 
-1. **Web server + watch table** (works even with PUT/GET off): activate the
-   web server in the CPU properties (HTTPS only), then
-   `tia_portal_watch_table_web_enable` assigns an existing watch table with
-   `access=Read` (read only) or `access=Write` (TIA UI "Read/Write"). Held in
-   memory until `save_project`, and only served by the CPU after a
-   hardware+software download. `operation=open` lists the current rules.
-   Verified: the service resolves on an S7-1500, the table is found, and
-   `Create` fails with "Operation cannot be performed when the web server is
-   disabled" until the CPU property is set - which is the correct diagnosis
-   to hand back.
+1. **Web server + watch table** (works even with PUT/GET off):
+   a. `tia_portal_cpu_web_enable activate=true` sets the Openness CPU
+      attribute `WebserverActivate` on the CPU device item (the TIA UI
+      setting "Activate web server on this module"; HTTPS-only is already a
+      separate attribute, `WebserverHttpsOnly`). Held in memory.
+   b. `tia_portal_watch_table_web_enable tableName=... access=Read|Write`
+      assigns an existing watch table to the web server through
+      `WatchAndForceTableAccessManager` (`access=Write` is the TIA UI
+      "Read/Write"). `operation=open` lists the current rules and their
+      access level. The assignment is the one that can **commit and then hang
+      the caller** (same shape as watch-table create/delete) - bound the
+      timeout and verify with `operation=open` in a fresh session.
+   c. `save_project`, compile the hardware configuration, and download
+      hardware+software. Only then does the CPU answer on the web port.
+   Verified end to end on the demo project: web server activated
+   (`WebserverActivate=True`, `WebserverHttpsOnly=True`), MotorWatch assigned
+   with `access=Write`, compile Success / 0 errors, and
+   `tia_portal_live_router probe` reporting the webapi endpoint once the
+   download happened.
 2. **OPC UA server**: activate in the CPU properties (OPC UA > Server >
    General), then `python -m pip install asyncua` and probe again. The client
    resolves `DB.Member` paths through the server address space
    (Objects/.../DataBlocksGlobal/<db>/<member>), so symbolic names from
-   `s7_config.json` keep working.
+   `s7_config.json` keep working. Note the CPU attribute
+   `OpcUaPurchasedLicense`: 0 means no license, and the CPU serves no OPC UA
+   endpoint - the router's probe reports that port as closed.
 
 ### Write contract is identical on every channel
 

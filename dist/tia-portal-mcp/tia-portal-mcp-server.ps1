@@ -205,6 +205,10 @@ function Test-MutationKind($name, $toolArgs) {
         if ((@('write', 'pulse', 'reset', 'restore') -contains $op) -and ($dry -ne $true)) { return 'machine' }
         return $null
     }
+    if ($name -eq 'tia_portal_cpu_web_enable') {
+        $dry = Get-ArgValue $toolArgs 'dryRun'
+        if ($dry -ne $true) { return 'project' }
+    }
     if ($name -eq 'tia_portal_live_router') {
         $op = [string](Get-ArgValue $toolArgs 'operation')
         $dry = Get-ArgValue $toolArgs 'dryRun'
@@ -2173,7 +2177,7 @@ Register-Tool 'tia_portal_watch_table_web_enable' 'Assign a PLC watch table to t
         $tname = ''
         try { $tname = [string]$r.WatchTable.Name } catch { }
         $taccess = ''
-        try { $taccess = [string]$r.WatchAndForceTableAccess } catch { }
+        try { $taccess = [string]$r.Access } catch { }
         $rules += @{ table = $tname; access = $taccess }
     }
     if ($op -eq 'open') {
@@ -2185,7 +2189,7 @@ Register-Tool 'tia_portal_watch_table_web_enable' 'Assign a PLC watch table to t
     }
     if ($existing.Count -gt 0) {
         $ruleObj = @($mgr.WatchtableAccessRules) | Where-Object { try { $_.WatchTable.Name -eq $table } catch { $false } } | Select-Object -First 1
-        try { $ruleObj.WatchAndForceTableAccess = $access } catch {
+        try { $ruleObj.Access = $access } catch {
             return (New-NativeFail 'engineering_rejected' "could not set access '$access' on '$table': $($_.Exception.Message)")
         }
         return (New-NativeOk @{ table = $table; access = $access; assigned = $true; changed = $true; saved = $false; note = 'Existing rule updated. Held in memory; call save_project, then download to the CPU.' })
@@ -2211,6 +2215,68 @@ Register-Tool 'tia_portal_watch_table_web_enable' 'Assign a PLC watch table to t
         return (New-NativeFail 'engineering_rejected' "could not assign '$table' to the web server: $($_.Exception.Message) $fix$extra")
     }
     return (New-NativeOk @{ table = $table; access = $access; assigned = $true; changed = $true; saved = $false; note = 'Held in memory. Call save_project, then download the hardware configuration so the CPU web server serves this table.' })
+} $null 'project'
+
+# tia_portal_cpu_web_enable: switch the CPU web server on/off (CPU properties >
+# Web server > General > "Activate web server on this module"). This is the
+# precondition for the Web API live channel: without it the CPU answers on
+# no web port and no watch table can be assigned. The setting is a hardware
+# configuration change: held in memory until save_project, and only the CPU
+# serves it after a hardware+software download.
+Register-Tool 'tia_portal_cpu_web_enable' 'Activate or deactivate the CPU web server (CPU properties > Web server > General). The web server is required by the Web API live channel (tia_portal_live_router channel=webapi) and is the precondition for tia_portal_watch_table_web_enable. Sets the Openness attribute WebserverActivate on the CPU device item. dryRun reports the current state only. After the change: save_project, compile the hardware configuration, and download hardware+software - only then does the CPU answer on the web port. HTTPS-only web server is the recommended configuration; access to the web server must also be allowed on the PROFINET interface.' @{
+    type = 'object'
+    properties = @{
+        activate = @{ type = 'boolean'; description = 'true = activate the web server (default), false = deactivate.' }
+        plcName = @{ type = 'string'; description = 'Optional PLC name (defaults to the first PLC).' }
+        dryRun = @{ type = 'boolean'; description = 'Report the current state without changing it.' }
+    }
+    required = @()
+} {
+    param($envCtx, $toolArgs)
+    if ($script:readOnly -and -not $toolArgs.dryRun) {
+        return (New-NativeFail 'readonly' 'This tool changes the project; read-only mode forbids it.')
+    }
+    $activate = $true
+    if ($null -ne $toolArgs.activate) { $activate = [bool]$toolArgs.activate }
+    $dry = $false
+    if ($null -ne $toolArgs.dryRun) { $dry = [bool]$toolArgs.dryRun }
+    $proj = $null
+    try { $proj = $envCtx.project } catch { }
+    if ($null -eq $proj) { return (New-NativeFail 'validation_error' 'No bound project. Call bind_project first.') }
+    $plcs = Get-PlcSoftwares $proj $toolArgs.plcName
+    if ($plcs.Count -eq 0) { return (New-NativeFail 'validation_error' 'No matching PLC found in the bound project.') }
+    $plcSw = $plcs[0]
+    $plcItem = $null
+    foreach ($device in $proj.Devices) {
+        foreach ($item in $device.DeviceItems) {
+            $sw = Find-PlcSoftware $item
+            if ($sw -and $sw.Name -eq $plcSw.Name) { $plcItem = $item; break }
+        }
+        if ($plcItem) { break }
+    }
+    if ($null -eq $plcItem) { return (New-NativeFail 'validation_error' 'PLC device item not found for the software container.') }
+    $itemName = ''
+    try { $itemName = [string]$plcItem.Name } catch { }
+    $current = $null
+    try { $current = $plcItem.GetAttribute('WebserverActivate') } catch {
+        return (New-NativeFail 'validation_error' "cannot read WebserverActivate on '$itemName': $($_.Exception.Message)")
+    }
+    # OPC UA is a separate CPU feature; report its state so the operator knows
+    # why that channel stays unavailable (the server needs a purchased license).
+    $uaLicense = ''
+    try { $uaLicense = [string]$plcItem.GetAttribute('OpcUaPurchasedLicense') } catch { }
+    if ($dry) {
+        return (New-NativeOk @{ deviceItem = $itemName; webServerActive = [bool]$current; opcUaPurchasedLicense = $uaLicense; dryRun = $true; changed = $false })
+    }
+    if ([bool]$current -eq $activate) {
+        return (New-NativeOk @{ deviceItem = $itemName; webServerActive = $activate; changed = $false; note = 'already in the requested state' })
+    }
+    try { $plcItem.SetAttribute('WebserverActivate', [bool]$activate) } catch {
+        return (New-NativeFail 'engineering_rejected' "could not set WebserverActivate on '$itemName': $($_.Exception.Message)")
+    }
+    $after = $null
+    try { $after = [bool]$plcItem.GetAttribute('WebserverActivate') } catch { }
+    return (New-NativeOk @{ deviceItem = $itemName; webServerActive = $after; previous = [bool]$current; changed = ($after -ne [bool]$current); saved = $false; opcUaPurchasedLicense = $uaLicense; note = 'Held in memory. Call save_project, compile the hardware configuration and download hardware+software so the CPU serves the web server.' })
 } $null 'project'
 
 
