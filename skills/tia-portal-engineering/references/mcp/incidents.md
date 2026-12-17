@@ -1,0 +1,68 @@
+# Incident log — issues encountered and their final working solutions
+
+**This file is the permanent record.** Rules for maintaining it are in
+`../../SKILL.md` ("Mandatory: log every resolved issue") and in the repo's
+`AGENTS.md`. When a new problem is diagnosed and solved, append an entry
+here in the same shape — symptom, root cause, final working solution,
+verification, status. Keep secrets/passwords/project paths out of entries.
+
+Status legend: `FIXED` (code/wrapper change), `DOCUMENTED` (behavioral rule
+or limitation), `IT` (needs Bitdefender/admin action), `PROCEDURE` (user
+GUI step, MCP cannot do it).
+
+## 2026-11 — Foundation issues (all FIXED unless noted)
+
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 1 | Every mutating upstream call refused: "requires form elicitation, client does not support capability"; driver stalled on confirmation | Wrapper initialized upstream with `capabilities = @{}` | Advertise `elicitation.form` (protocol 2025-06-18) and answer upstream `elicitation/create` **locally in `TiaMcp-ReadOne`**, never via outer client relay | no-op `plc_write` + `save_project` applied | FIXED |
+| 2 | `plc_write` changed SCL source of LAD+SCL FB → `Block import did not complete` | `plc_read` returns a multi-file document (.xml interface + compiled networks, .s7dcl source, .s7res texts); full-doc import only works byte-identical | `Normalize-UpstreamArgs` forwards `.s7dcl`+`.s7res` tail for changed source; `expectedContentHash` stays hash of the **full** document | real FB edit applied, compile 0 | FIXED |
+| 3 | First mutation refused: `backup refused mutation` on OneDrive-locked file | Backup was fail-closed | Fail **open** with loud WARN; still attempt/keep backups; `-NoBackup` explicit override | mutation proceeds with warning | FIXED |
+| 4 | Write hung forever; GUI could not close project | Timed-out `mcp-call.ps1` runs left orphaned `tia-portal-mcp-server.ps1` + `dotnet TiaMcpServer.dll` pairs attached to TIA | List processes with parentage, kill strays (keep live client pair) in same shell command as relaunch, exclude own PID | after cleanup, no-op write and bind succeeded | DOCUMENTED/FIXED workflow |
+| 5 | `open_project` failed in ms with `worker_crashed`, no TIA process | Headless/Openness worker cannot launch TIA in this desktop session | User opens TIA GUI, MCP `bind_project` by exact path; attached mode supports writes | repeated successful binds | DOCUMENTED |
+| 6 | Block read/write failed in online mode | Openness `ExportAsDocuments` not supported online | Go offline in GUI before block-level work | reads resume | DOCUMENTED |
+| 7 | Large block read: `resultExceededItemCharLimit`, omitted, no hash → unwritable | 60k/180k default response budgets | `-MaxItemChars`/`-MaxDocumentChars` (env or wrapper params); hard cap: item ≤ document, document ≤ 1,000,000; invalid values kill upstream at startup; wrapper now logs upstream stderr on merge failure | 245k-char FB read with raised budgets | FIXED/DOCUMENTED |
+| 8 | Hash drift after write / no-op XML reimport | Import regenerates IDs, DocumentInfo, line numbers | Always re-read for a fresh hash after **any** write; compile before the canonical re-read | repeated cycles | DOCUMENTED |
+| 9 | Multiple TIA instances → ambiguous attach | Upstream refuses first-enumerated fallback | Bind by exact `.ap21` path; native `Connect-Project` filters by allowlist | dual-instance machine works | DOCUMENTED |
+| 10 | Dashboard probe could not spawn its own server | Single-instance lock held by OpenCode-owned server | Documented; needs either OpenCode closed or lock-namespace redesign | dashboard HTTP serves, probe path limited | DOCUMENTED |
+
+## 2026-12-11 — Phase 1/2 tool sweep issues
+
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 11 | `watch_table_write` dryRun **created** the table; create/delete sometimes hung minutes | `dryRun` ignored on create/export/import; TIA-side commit-then-no-return coupling | Honest previews (create/export/import), cache file delete-before-export, bounded driver timeouts, verify by list in fresh session | dryRun 2.0s/no creation; list clean | FIXED (hang: TIA-side, bounded) |
+| 12 | `tia_portal_watch_table_list` dropped tables, warning "Export ... file already exists" | Stale `_ref/wt_cache/*.xml` file blocked Openness Export | Delete cache file before Export | Force table appears, no warnings | FIXED |
+| 13 | `hmi_probe` 16k chars even for one item; dynamization attributes missing | Targeted modes dumped all tag tables/connections; `GetAttributeInfos()` throws on dynamizations | Skip bulk dumps in targeted modes; read PropertyName/Tag/PlcTag/ScriptCode directly | 2.7k chars; dynamization visible | FIXED |
+| 14 | `set_start_screen` always failed (StartScreen/attribute missing) | Wrong object — start screen lives on `RuntimeSettings` | Use `hmi.RuntimeSettings.StartScreen` property/attribute, return previous value | set + restore verified | FIXED |
+| 15 | `change_log baseline` returned `baseline: null` | `$dir.Name` on a DirectoryInfo string | `Split-Path $dir -Leaf` | baselines list correct | FIXED |
+| 16 | `s7_debug diag/read` dumped raw Python traceback | No IP configured | Clean `validation_error` pre-check: arg → env → config | instant typed error | FIXED |
+| 17 | `tia_portal_plc_sim compile` threw `-32603` when plcName omitted | Handler assigned to read-only `$toolArgs.plcName`; overallState read from wrong payload shape | Build args dict directly; parse overallState from text content | compile succeeds, state reported | FIXED |
+| 18 | `format=source` apply on existing called FB: import committed but verification hung 300s, binding lost | One-off first-import/verification stall in attached GUI | On timeout: rebind (now automatic), re-read, compile, never blind retry; XML is the predictable write path for existing blocks | later identical source apply 2.7s | DOCUMENTED |
+| 19 | Apply "success" but nothing changed on pure LAD | Wrapper forwarded only `.s7dcl` tail; FlgNet networks live in `.xml` section | `Normalize-UpstreamArgs` compares submitted `.xml` section with live block, forwards FULL document when different; hand-authored FlgNet topology still rejected → `.s7dcl` text edits for rung changes, GUI for new boxes/branches | symbol swap, series, negation, TON rung all landed | FIXED/DOCUMENTED |
+| 20 | GRAPH applies report `postcondition_failed` though edit landed | Import regenerates document, verification hash differs | Never trust success flag for GRAPH: re-read + compile to confirm | token literal edit verified | DOCUMENTED |
+| 21 | GRAPH step insertion rejected even with correct topology/renumbering/interface statics | GUI step insertion regenerates ~1,500 diff lines (RT_DATA offsets, counters) | GUI-first for new steps; MCP for textual edits only | 3 hand-made variants rejected, no corruption | DOCUMENTED |
+| 22 | `create_block language=GRAPH` fails: "CompileUnit should not be empty" | Upstream limitation (dryRun previews fine) | Create GRAPH FB in TIA GUI, then edit via MCP | reproduced twice | DOCUMENTED |
+| 23 | `hmi_write create_tag` symbolic DB-member `plcTag` fails at apply (both `PLC.DB.Member` and `DB.Member` forms); dryRun passes | Upstream/Openness cannot resolve symbolic DB-member paths in this project | Use PLC tag-table tags as PlcTag source, internal HMI tags, or GUI | 4 path forms tried | DOCUMENTED |
+| 24 | `archive_project` apply: "not possible while project has unsaved changes" | TIA requirement | Save first (explicit user approval), then archive | dryRun previews, save→archive worked 7.9s | PROCEDURE |
+| 25 | Whole write batches rejected with strict field errors (`plcPath`, `content` on create_block, missing `tableName`) | Upstream validates every op before running any | Read exact schemas from `tools/list`, name fields exactly; create_block creates an empty block, then fill with update_block_logic | schema-correct batches applied | DOCUMENTED |
+| 26 | Package zip would ship GBs of backups/change_log and local allowlist paths | `package.ps1` zipped whole dist folder | Stage a clean copy (exclude backups/change_log/_ref/project exports), ship empty allowlist example, sync skill, verify extracted copy in isolated LogDir | zip 138 entries/3.5MB, verify healthy | FIXED |
+| 27 | Upstream 4.6.0 worker `Acceso denegado` (WinError 5) on direct launch | Endpoint-protection reputation block on the new unsigned worker binary (4.3.0 launches fine) | Stay on bundled 4.3.0; ask IT for legitimate exclusion if upgrade wanted | both paths tested | IT |
+| 28 | Read-only mode allowed `tia_portal_save`, screen_create, build_demo_screens, set_start_screen, dynamization_write; VCI/safety/S7 ungated | Mutation classification lists incomplete | Added tools to project/machine lists + arg-sensitive classification for VCI/safety/S7 | all 7 holes now refuse instantly, reads unaffected | FIXED |
+| 29 | `get_project_status` grew with project history (demo 2k vs real project 16k chars, 155 history entries) | Payload includes full metadata/history | Prefer `tia_portal_session` (727c) for routine state; call status only when metadata needed | measured on real project | DOCUMENTED |
+| 30 | XML path collapses at scale: 245k source → 13.5MB XML, >1M hard cap | Compiled networks duplicate SCL source in SimaticML | Source path for huge SCL blocks with raised budgets (22.5s edit verified); LAD/GRAPH docs >1M are GUI territory | read/edit/delete cycle clean | DOCUMENTED |
+| 31 | Titles docs search surfaced classic-panel book for a Unified question | Panel-family ambiguity in titles ranking | Prefer RT Unified hits; confirm with fulltext phrase before citing | "scalar arrays" example | DOCUMENTED |
+| 32 | First docs search per session ~4.5s | Catalog load tax | Batch doc lookups early; later searches ~0.3s | measured | DOCUMENTED |
+
+## 2026-12-14/17 — Bitdefender ATC and PLCSIM V8 incidents
+
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 33 | 12:14 disinfection + 12:18 block of powershell.exe, hash `ATC.SuspiciousBehavior.1DF000274E32F7FC`; OpenCode restarted; all shell spawns denied | ATC scoring of UIAutomation desktop-tree walks during `tia_portal_plc_sim` against PLCSIM V8 with multiple PowerShell processes (the old Add-Type/P/Invoke cause was already removed) | Keep `-DisablePlcSim` for unattended/agent sessions; UIA only interactively, one short session, never parallel PowerShell-heavy work; IT exclusion is the legitimate fix; after block: stop PowerShell, wait for reboot, no retries | guard archive entry `atc-plcsim-uia-20261214` + user screenshots | IT/DOCUMENTED |
+| 34 | Disinfection deleted root+dist server, worker exe, s7_config, dist allowlist; git checkout initially "Permission denied" | Real-time protection actively blocking recreation | After reboot, `git checkout -- <files>` worked; dist allowlist restored from root copy; verify root==dist and parse clean | files restored, hashes identical | RECOVERY ACTION |
+| 35 | PLCSIM V8 `go_online` → `Incompatible`; GoOnline exception | Instance `20_PLC_SIM` had **no program downloaded**; blank simulated CPU identity did not match project; TCP probe misleading because instance in **PLCSIM (Softbus)** mode uses no TCP | User downloaded hardware via TIA GUI; then `go_online` succeeded (Offline → Online) in 13.3s; returned offline after proof | final test: state Online, goOffline clean | PROCEDURE |
+| 36 | Host adapter change to instance subnet denied (`New-NetIPAddress` Access denied) | No admin rights (machine policy) | Not needed: Softbus mode does not use TCP; instance IP 192.168.0.1 is internal; adapter stays 192.168.20.253 | documented; no change attempted again | DOCUMENTED |
+| 37 | Download blocked by "Download password for confidential PLC configuration data / Validate again" | Confidential-config-data password enabled but unset — **different secret** from PLC access-level password (full access/no protection) | Enter the same password twice in that dialog; manual: Online & Diagnostics → Functions → "Password to protect the PLC configuration data" → Set; CPU must be STOP (TIA asks to switch from RUN) | user completed download | PROCEDURE |
+| 38 | `.253:102` TCP "open" misread as PLCSIM instance | `s7oiehsx64.exe` (Siemens S7 online host service) listens on 0.0.0.0:102 | Subnet scan: only .253 answers; Softbus instance never serves TCP; don't use TCP probe as Softbus proof | netstat PID 7360 | DOCUMENTED |
+
+## 2026-11 — Original material-pool case (closed)
+
+- Material-pool IO fields blank/brown: root cause was a PLC-side write/write race in a recipes FB plus the field's own BackColor script; fixed in the PLC with a guarded state machine and index-preserving copy. The apparent off-by-one between PLC and HMI element indices is the documented 1-based PLC / 0-based HMI mapping, **not** a bug. No HMI change was needed. Generic pattern details are in `../programming/hmi.md`; no recurrence.

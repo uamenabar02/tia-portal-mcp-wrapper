@@ -21,7 +21,8 @@ Two intertwined disciplines, one rule above both:
 | WinCC Unified screens, items, tags, IO fields, scripts, dynamizations, faceplates | `references/programming/hmi.md` |
 | Safety/F-program work, legitimation passwords, downloads, PLCSIM Advanced, going online | `references/programming/safety-online.md` |
 | Any MCP operation: bind/read/write/compile/save sequences, tool choice, dashboard | `references/mcp/workflows.md` |
-| Something MCP/Openness-related failed, timed out, or behaved unexpectedly | `references/mcp/pitfalls.md` |
+| Something MCP/Openness-related failed, timed out, or behaved unexpectedly | `references/mcp/pitfalls.md` **and** `references/mcp/incidents.md` (check for this issue before inventing a new theory) |
+| You just diagnosed and solved an issue with the MCP, TIA, or this skill | `references/mcp/incidents.md` — **mandatory update, see below** |
 | Unsure how TIA/Openness/a library instruction behaves; need a manual answer with citation | `references/docs/query.md` |
 
 Load only what the task needs. **Always** load `mcp/workflows.md` before the
@@ -64,10 +65,32 @@ first mutating call of a session, and `docs/query.md` before answering any
   still attached to TIA before suspecting the project — clean up strays,
   then retry the read. Details in `mcp/pitfalls.md`.
 
+## Mandatory: log every resolved issue
+
+`references/mcp/incidents.md` is the permanent incident history of this
+toolchain. When you diagnose **any** problem — MCP wrapper, upstream,
+Openness, Siemens GUI, Bitdefender, packaging, budgets, tool schemas —
+and reach a working solution:
+
+1. **First read `incidents.md`** — the answer is often already there.
+2. After the fix/verification, append a row with: date, symptom, root
+   cause (observed vs suspected), **final working solution**, verification
+   evidence, and status (`FIXED` / `DOCUMENTED` / `IT` / `PROCEDURE`).
+   If a later finding supersedes an old entry, add a new row referencing
+   it — never silently rewrite history.
+3. Never store passwords, secrets, personal paths or customer program
+   content in the log. Generic categories only.
+4. Commit the log entry **with the code/docs fix**, not as an afterthought.
+   The repo's `AGENTS.md` carries the same rule for development work.
+
+This rule exists because the same failure classes recur across sessions:
+an unlogged fix is a fix the next session has to rediscover.
+
 ## Answer standard
 
 - Behavioral claims carry a source: a project read (block/tag path), a docs
-  citation (book + page), or an explicit "unverified — corpus/project not
-  available". No fabricated page numbers, member names or citations.
+  citation (book + page), an explicit "unverified — corpus/project not
+  available", or an incident-log entry. No fabricated page numbers,
+  member names or citations.
 - Report tool outcomes honestly, including partial application: which
   operations committed before a failure, and what state the project is in.

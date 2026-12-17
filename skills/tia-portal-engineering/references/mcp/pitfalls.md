@@ -1,7 +1,10 @@
 # MCP/Openness pitfalls (distilled field notes)
 
 Each entry: symptom → cause → rule. These cost real hours; check here
-before debugging a "mysterious" failure.
+before debugging a "mysterious" failure. For the full historical record
+of issues and their final working solutions (with dates and verification
+evidence), see `incidents.md` — and **append a new entry there whenever
+you solve a new one** (mandatory rule in `../../SKILL.md`).
 
 ## Hash staleness (the #1 self-inflicted wound)
 
