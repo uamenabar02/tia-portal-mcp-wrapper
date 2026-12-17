@@ -18,6 +18,7 @@ Two intertwined disciplines, one rule above both:
 | Task | Load |
 |---|---|
 | Editing/inspecting PLC code, DBs, UDTs, tag tables; SCL patterns; compile cycles | `references/programming/core.md` |
+| Building/editing LAD rungs or GRAPH sequences; UDT happy paths | `references/programming/ladder-graph.md` |
 | WinCC Unified screens, items, tags, IO fields, scripts, dynamizations, faceplates | `references/programming/hmi.md` |
 | Safety/F-program work, legitimation passwords, downloads, PLCSIM Advanced, going online | `references/programming/safety-online.md` |
 | Any MCP operation: bind/read/write/compile/save sequences, tool choice, dashboard | `references/mcp/workflows.md` |

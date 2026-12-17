@@ -73,6 +73,18 @@ GUI step, MCP cannot do it).
 Full eval evidence: `skill-eval-report.md` in this folder (11 expected
 behaviors confirmed, no mutations, one new incident).
 
+## 2026-12-17 — LAD/GRAPH harvest follow-ups
+
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 41 | Earlier GRAPH export failure was attributed to know-how protection (#39), but the user confirmed the block is **not** protected | The FB was **uncompiled** after GUI edits; an uncompiled GRAPH block fails both export paths with a misleading protection-style message | Compile first (`compile_check`), then re-read with raised budgets; confirm protection in the block's Properties if an export fails again | after compile: GRAPH read succeeded, 72 KB | FIXED (supersedes #39 attribution) |
+| 42 | Cloned LAD network with a new `S7_NetworkTitle` was rejected at import | New multilingual title ID has no matching entry in `.s7res` | Clone the network with only `{ S7_Language := "LAD" }` (no title), change operands, insert before END_FUNCTION_BLOCK in the `.s7dcl` body | clone with `NE_Contact(in2 := 5)` applied, compiled 0 errors, landed | FIXED/DOCUMENTED |
+| 43 | Full-document revert of a landed LAD clone rejected again (recurrence of #8) | Import regenerates interface metadata; stale source hash | Revert by replacing only the `.s7dcl` body with the saved original, keeping current `.xml`/`.s7res` and using the current hash | restore applied, compile 0, one NE_Contact confirmed | DOCUMENTED |
+
+`references/programming/ladder-graph.md` now carries the harvested LAD
+rung vocabulary (parallel wires, NE_Contact, MOVE, TON, S/R coils) and the
+GRAPH BranchRef/AltBegin/SimBegin wiring with tested build rules.
+
 ## 2026-11 — Original material-pool case (closed)
 
 - Material-pool IO fields blank/brown: root cause was a PLC-side write/write race in a recipes FB plus the field's own BackColor script; fixed in the PLC with a guarded state machine and index-preserving copy. The apparent off-by-one between PLC and HMI element indices is the documented 1-based PLC / 0-based HMI mapping, **not** a bug. No HMI change was needed. Generic pattern details are in `../programming/hmi.md`; no recurrence.
