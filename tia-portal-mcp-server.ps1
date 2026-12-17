@@ -205,6 +205,11 @@ function Test-MutationKind($name, $toolArgs) {
         if ((@('write', 'pulse', 'reset', 'restore') -contains $op) -and ($dry -ne $true)) { return 'machine' }
         return $null
     }
+    if ($name -eq 'tia_portal_live_router') {
+        $op = [string](Get-ArgValue $toolArgs 'operation')
+        $dry = Get-ArgValue $toolArgs 'dryRun'
+        if (($op -eq 'write') -and ($dry -ne $true)) { return 'machine' }
+    }
     return $null
 }
 
@@ -1962,6 +1967,253 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
 
 
 # tia_portal_s7_config: generate the S7 client config from every standard-layout DB.
+# tia_portal_live_router: reach live PLC variables through whichever channel is
+# open, instead of only S7comm. The plant setting "Permit access with PUT/GET"
+# is off by default, and many plants keep it off on purpose, so the router probes
+# s7comm (TCP 102) -> OPC UA (TCP 4840) -> Web server Web API (HTTPS /api/jsonrpc)
+# in preference order, reports why each unavailable channel is unavailable with the
+# concrete fix, and then runs read/watch/snapshot/write/restore over the first
+# channel that answers. operation=probe is the entry point on a new machine.
+#
+# The write contract is identical to tia_portal_s7_debug: dryRun defaults to true,
+# a real write needs dryRun=false plus a reason plus the variable name in allow_write
+# of s7_config.json, safety-related names additionally need allowSafety=true, and
+# every applied write is journalled (WRITE lines -> project action journal) and can
+# be undone with operation=restore.
+Register-Tool 'tia_portal_live_router' 'Read or write live PLC variables through whichever live channel is reachable. Channels in preference order: s7comm (TCP 102, bundled snap7 client, needs CPU "Permit access with PUT/GET" + EnableLegacyCommunication), opcua (OPC UA server of the CPU, TCP 4840, independent of PUT/GET; optional dependency python -m pip install asyncua), webapi (CPU web server Web API, HTTPS POST /api/jsonrpc, JSON-RPC 2.0; needs a web-server user and a watch table assigned to the web server - tia_portal_watch_table_web_enable). operation=probe lists every channel with its reachability, the reason and the fix. read/watch/snapshot write restore then use the first available channel unless channel pins one. Endpoints live in tools\s7\live_channels.json (no credentials in it: user/password come from S7_OPCUA_* / S7_WEBAPI_* environment variables). WRITE POLICY is the same as tia_portal_s7_debug. On a plant CPU where S7comm is closed, the Web API remains usable even with PUT/GET disabled because it is a configured, authorised channel.' @{
+    type = 'object'
+    properties = @{
+        operation = @{ type = 'string'; enum = @('probe','channels','read','watch','snapshot','write','restore','diag'); description = 'probe/channels = channel availability; the rest run over the best channel.' }
+        names = @{ type = 'array'; items = @{ type = 'string' }; description = 'Variables to read/watch/snapshot (e.g. ["DB_AdvancedInput.Enable","DB_AdvancedInput.RawSetpoint"]). Omit = all variables in s7_config.json.' }
+        name = @{ type = 'string'; description = 'Variable name for write.' }
+        value = @{ type = 'string'; description = 'New value for write.' }
+        channel = @{ type = 'string'; enum = @('s7comm','opcua','webapi'); description = 'Pin one channel instead of using the first available.' }
+        structured = @{ type = 'boolean'; description = 'Machine-readable JSON output instead of text.' }
+        dryRun = @{ type = 'boolean'; description = 'write: preview old/proposed values without writing (default true).' }
+        reason = @{ type = 'string'; description = 'Required for real writes (dryRun=false); stored in the audit journal.' }
+        allowSafety = @{ type = 'boolean'; description = 'Explicit opt-in for safety-named variables (also needs allow_write).' }
+        interval = @{ type = 'number'; description = 'Watch sampling interval in seconds.' }
+        count = @{ type = 'integer'; description = 'Number of watch samples.' }
+        delta = @{ type = 'boolean'; description = 'watch: report only changes.' }
+        file = @{ type = 'string'; description = 'snapshot: output file; restore: input file.' }
+        filter = @{ type = 'string'; description = 'Only variables whose full name contains this text.' }
+        limit = @{ type = 'integer'; description = 'Maximum number of variables to return.' }
+        offset = @{ type = 'integer'; description = 'Skip this many variables after filtering.' }
+    }
+    required = @('operation')
+} {
+    param($envCtx, $toolArgs)
+    $scriptPath = Join-Path $PSScriptRoot 'tools\s7\live_router.py'
+    if (-not (Test-Path -LiteralPath $scriptPath)) {
+        return (New-NativeFail 'environment' "Live channel router not found at $scriptPath")
+    }
+    $pyCmd = Get-Command 'python.exe' -ErrorAction SilentlyContinue
+    if (-not $pyCmd) { return (New-NativeFail 'environment' 'python.exe not found on PATH.') }
+    $op = [string]$toolArgs.operation
+    $effectiveName = [string]$toolArgs.name
+    if (-not $effectiveName -and @($toolArgs.names).Count -gt 0) { $effectiveName = [string]@($toolArgs.names)[0] }
+    $dry = $true
+    if ($null -ne $toolArgs.dryRun) { $dry = [bool]$toolArgs.dryRun }
+    if ($op -eq 'write') {
+        $reason = [string]$toolArgs.reason
+        if (-not $dry -and -not $reason) {
+            return (New-NativeFail 'validation_error' 'A reason is required for real writes (dryRun=false).')
+        }
+        if (-not $dry) {
+            $cfgPathLocal = Join-Path $PSScriptRoot 'tools\s7\s7_config.json'
+            $cfgLocal = $null
+            if (Test-Path -LiteralPath $cfgPathLocal) { try { $cfgLocal = Get-Content -LiteralPath $cfgPathLocal -Raw | ConvertFrom-Json } catch { } }
+            $allowed = @()
+            if ($cfgLocal -and $cfgLocal.allow_write) { $allowed = @($cfgLocal.allow_write) }
+            $target = $effectiveName
+            $hit = $false
+            foreach ($candidate in ($target -split ',')) {
+                $candidate = $candidate.Trim()
+                if (-not $candidate) { continue }
+                if ($allowed -contains $candidate) { $hit = $true; continue }
+                $short = ($candidate -split '\.')[-1]
+                if ($allowed -contains $short) { $hit = $true; continue }
+                return (New-NativeFail 'policy' "REFUSED: '$candidate' is not in allow_write. Dry runs are allowed; add the exact name to s7_config.json after review.")
+            }
+            $fullName = $target
+            if ($cfgLocal -and $cfgLocal.variables) {
+                foreach ($v in @($cfgLocal.variables.PSObject.Properties)) {
+                    if ($v.Name -eq $target -or $v.Name.EndsWith('.' + $target)) { $fullName = $v.Name; break }
+                }
+            }
+            if ($fullName -match '(?i)(safety|f_|fob|rtg1|emergency|estop)' -and -not $toolArgs.allowSafety) {
+                return (New-NativeFail 'policy' "REFUSED: '$target' is safety-related. Set allowSafety=true and give a reason.")
+            }
+        }
+    }
+    $cli = New-Object 'System.Collections.Generic.List[string]'
+    if ($toolArgs.channel) { [void]$cli.Add('--channel'); [void]$cli.Add([string]$toolArgs.channel) }
+    if ($toolArgs.structured) { [void]$cli.Add('--json') }
+    if ($toolArgs.filter) { [void]$cli.Add('--filter'); [void]$cli.Add([string]$toolArgs.filter) }
+    if ($toolArgs.limit) { [void]$cli.Add('--limit'); [void]$cli.Add([string]$toolArgs.limit) }
+    if ($toolArgs.offset) { [void]$cli.Add('--offset'); [void]$cli.Add([string]$toolArgs.offset) }
+    if ($op -eq 'write') {
+        if ($dry) { [void]$cli.Add('--dry-run') }
+        if ($reason) { [void]$cli.Add('--reason'); [void]$cli.Add($reason) }
+        if ($toolArgs.allowSafety) { [void]$cli.Add('--allow-safety') }
+    }
+    [void]$cli.Add($op)
+    switch ($op) {
+        'read' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } } }
+        'watch' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } }
+                  if ($toolArgs.interval) { [void]$cli.Add('--interval'); [void]$cli.Add([string]$toolArgs.interval) }
+                  if ($toolArgs.count) { [void]$cli.Add('--count'); [void]$cli.Add([string]$toolArgs.count) }
+                  if ($toolArgs.delta) { [void]$cli.Add('--delta') } }
+        'snapshot' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } }
+                     if ($toolArgs.file) { [void]$cli.Add('--file'); [void]$cli.Add([string]$toolArgs.file) } }
+        'write' { if (-not $effectiveName -or $null -eq $toolArgs.value) { return (New-NativeFail 'validation_error' 'write needs name and value.') }
+                  [void]$cli.Add($effectiveName); [void]$cli.Add([string]$toolArgs.value) }
+        'restore' { if ($toolArgs.file) { [void]$cli.Add('--file'); [void]$cli.Add([string]$toolArgs.file) }
+                    if ($reason) { [void]$cli.Add('--reason'); [void]$cli.Add($reason) } }
+        'probe' { if ($toolArgs.dryRun) { [void]$cli.Add('--fast') } }
+    }
+    $argLine = ($cli | ForEach-Object { '"' + ([string]$_ -replace '"', '\"') + '"' }) -join ' '
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $pyCmd.Source
+    $psi.Arguments = '"' + ($scriptPath -replace '"','\"') + '" ' + $argLine
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try { [void]$proc.Start() } catch { return (New-NativeFail 'environment' "cannot start python.exe: $($_.Exception.Message)") }
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $stderr = $proc.StandardError.ReadToEnd()
+    foreach ($wline in @($stdout -split '\r?\n')) { if ($wline -match '^WRITE ') { Write-S7WriteRecord $wline ([string]$toolArgs.reason) } }
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) {
+        $detail = $stderr.Trim()
+        if (-not $detail) { $detail = "live_router exited with code $($proc.ExitCode)" }
+        return (New-NativeFail 'runtime' $detail)
+    }
+    return (New-NativeOk @{ operation = $op; channel = [string]$toolArgs.channel; stdout = $stdout; stderr = $stderr; exitCode = $proc.ExitCode })
+} $null 'project'
+
+
+# tia_portal_watch_table_web_enable: make a watch table visible to the CPU web
+# server. This is the engineering-time half of the Web API channel: it assigns an
+# existing watch table to the web server through the Openness
+# WatchAndForceTableAccessManager service on the PLC device item and sets the
+# access rule, so TIA can download it with the hardware configuration. Without an
+# assigned table the Web API has nothing to serve. Held in memory until
+# save_project; the CPU properties themselves are not touched here.
+Register-Tool 'tia_portal_watch_table_web_enable' 'Assign a PLC watch table to the CPU web server (Web server > Watch tables) and set whether the web server may read only or read/write. Uses the Openness WatchAndForceTableAccessManager service on the PLC device item (WatchtableAccessRules + WatchAndForceTableAccess). access: Read = read only, Write = read/write (the TIA UI "Read/Write" option). Requires: bound project and an existing watch table (tia_portal_watch_table_generate creates one). The assignment is held in memory until save_project and only reaches the CPU with a hardware+software download, so the Web API serves the table afterwards. dryRun validates only. open shows the current rules.' @{
+    type = 'object'
+    properties = @{
+        operation = @{ type = 'string'; enum = @('enable','open'); description = 'Default: enable (assign + set access); open = list the current web-server watch-table rules.' }
+        tableName = @{ type = 'string'; description = 'Name of the existing PLC watch table to assign.' }
+        access = @{ type = 'string'; enum = @('Read','Write','ReadWrite'); description = 'Access the web server gets for this table (default Read). Read = read only, Write/ReadWrite = read/write.' }
+        plcName = @{ type = 'string'; description = 'Optional PLC name (defaults to the first PLC with the service).' }
+        dryRun = @{ type = 'boolean'; description = 'Preview without mutation.' }
+    }
+    required = @('tableName')
+} {
+    param($envCtx, $toolArgs)
+    if ($script:readOnly -and [string]$toolArgs.operation -ne 'open') {
+        return (New-NativeFail 'readonly' 'This tool changes the project; read-only mode forbids it.')
+    }
+    $op = [string]$toolArgs.operation
+    if ([string]::IsNullOrWhiteSpace($op)) { $op = 'enable' }
+    $table = [string]$toolArgs.tableName
+    if ($op -eq 'enable' -and [string]::IsNullOrWhiteSpace($table)) {
+        return (New-NativeFail 'validation_error' 'tableName is required.')
+    }
+    $access = if ($toolArgs.access) { [string]$toolArgs.access } else { 'Read' }
+    if (@('Read','Write') -notcontains $access) {
+        if ($access -eq 'ReadWrite') { $access = 'Write' }
+        else { return (New-NativeFail 'validation_error' 'access must be Read, Write or ReadWrite.') }
+    }
+    $dry = $false
+    if ($null -ne $toolArgs.dryRun) { $dry = [bool]$toolArgs.dryRun }
+    $proj = $null
+    try { $proj = $envCtx.project } catch { }
+    if ($null -eq $proj) { return (New-NativeFail 'validation_error' 'No bound project. Call bind_project first.') }
+    $plcs = Get-PlcSoftwares $proj $toolArgs.plcName
+    if ($plcs.Count -eq 0) { return (New-NativeFail 'validation_error' 'No matching PLC found in the bound project.') }
+    $tableNames = @{}
+    $tableObj = $null
+    $plcSwUsed = $null
+    foreach ($plcSw in $plcs) {
+        foreach ($t in @($plcSw.WatchAndForceTableGroup.WatchTables)) {
+            $tableNames[[string]$t.Name] = [string]$plcSw.Name
+            if ($t.Name -eq $table) { $tableObj = $t }
+        }
+        if ($op -eq 'open' -or [string]::IsNullOrWhiteSpace($table) -or $tableNames.ContainsKey($table)) { $plcSwUsed = $plcSw; break }
+        if ($null -eq $plcSwUsed) { $plcSwUsed = $plcSw }
+    }
+    if ($op -eq 'enable' -and $table -and -not $tableNames.ContainsKey($table)) {
+        return (New-NativeFail 'validation_error' "watch table '$table' not found in the project. Existing watch tables: $((@($tableNames.Keys) | Sort-Object) -join ', '). Create one with tia_portal_watch_table_generate.")
+    }
+    if ($null -eq $plcSwUsed) { $plcSwUsed = $plcs[0] }
+    $plcItem = $null
+    foreach ($device in $proj.Devices) {
+        foreach ($item in $device.DeviceItems) {
+            $sw = Find-PlcSoftware $item
+            if ($sw -and $sw.Name -eq $plcSwUsed.Name) { $plcItem = $item; break }
+        }
+        if ($plcItem) { break }
+    }
+    if ($null -eq $plcItem) { return (New-NativeFail 'validation_error' 'PLC device item not found for the software container.') }
+    try {
+        # GetService is generic: there is no 1-argument PowerShell overload
+        $mgr = Invoke-GetService $plcItem ([Siemens.Engineering.HW.Features.WatchAndForceTableAccessManager])
+    } catch {
+        return (New-NativeFail 'validation_error' "Openness could not provide WatchAndForceTableAccessManager: $($_.Exception.Message)")
+    }
+    if ($null -eq $mgr) {
+        return (New-NativeFail 'validation_error', 'This CPU/device item does not expose the WatchAndForceTableAccessManager service (web-server watch tables are an S7-1500 feature).')
+    }
+    $rules = @()
+    foreach ($r in @($mgr.WatchtableAccessRules)) {
+        $tname = ''
+        try { $tname = [string]$r.WatchTable.Name } catch { }
+        $taccess = ''
+        try { $taccess = [string]$r.WatchAndForceTableAccess } catch { }
+        $rules += @{ table = $tname; access = $taccess }
+    }
+    if ($op -eq 'open') {
+        return (New-NativeOk @{ operation = 'open'; plc = [string]$plcSwUsed.Name; rules = @($rules) })
+    }
+    $existing = @($rules | Where-Object { $_.table -eq $table })
+    if ($dry) {
+        return (New-NativeOk @{ table = $table; access = $access; assigned = ($existing.Count -gt 0); currentAccess = $(if ($existing.Count) { $existing[0].access } else { $null }); dryRun = $true; changed = $false })
+    }
+    if ($existing.Count -gt 0) {
+        $ruleObj = @($mgr.WatchtableAccessRules) | Where-Object { try { $_.WatchTable.Name -eq $table } catch { $false } } | Select-Object -First 1
+        try { $ruleObj.WatchAndForceTableAccess = $access } catch {
+            return (New-NativeFail 'engineering_rejected' "could not set access '$access' on '$table': $($_.Exception.Message)")
+        }
+        return (New-NativeOk @{ table = $table; access = $access; assigned = $true; changed = $true; saved = $false; note = 'Existing rule updated. Held in memory; call save_project, then download to the CPU.' })
+    }
+    try {
+        # Create(PlcWatchTable watchTable, WatchAndForceTableAccess access)
+        $accessEnum = [Siemens.Engineering.HW.WatchAndForceTableAccess]::$access
+        $rule = $mgr.WatchtableAccessRules.Create($tableObj, $accessEnum)
+        if ($null -eq $rule) { return (New-NativeFail 'engineering_rejected' "Create returned no rule for '$table'.") }
+    } catch {
+        $webFlags = @()
+        try {
+            foreach ($pair in $plcItem.GetAttributes()) { if ($pair.Name -match '(?i)web|server') { $webFlags += "$($pair.Name)=$($pair.Value)" } }
+        } catch { }
+        if ($webFlags.Count -eq 0) {
+            try {
+                $all = @($plcItem.GetAttributes() | Select-Object -First 40 | ForEach-Object { [string]$_.Name })
+                $webFlags = @("no web/server attribute among: " + ($all -join ', '))
+            } catch { }
+        }
+        $fix = 'CPU properties > Web server > General: activate the web server (HTTPS only), then compile and download before assigning a table.'
+        $extra = $(if ($webFlags.Count) { ' Web-server attributes on this CPU: ' + ($webFlags -join ', ') + '.' } else { '' })
+        return (New-NativeFail 'engineering_rejected' "could not assign '$table' to the web server: $($_.Exception.Message) $fix$extra")
+    }
+    return (New-NativeOk @{ table = $table; access = $access; assigned = $true; changed = $true; saved = $false; note = 'Held in memory. Call save_project, then download the hardware configuration so the CPU web server serves this table.' })
+} $null 'project'
+
+
 # TIA does not export byte offsets, so they are recomputed from the exported member
 # Datatype list using S7 standard-layout alignment (REAL/DWORD align to even bytes).
 # tia_portal_s7_config: export DBs/UDTs and build an S7 config with nested/array offsets.
@@ -2849,6 +3101,94 @@ Register-Tool 'tia_portal_watch_table_write' 'Create, delete, export or import P
         default { return (New-NativeFail 'validation_error' "operation '$op' is not supported (create, delete, export, import).") }
     }
 } $null 'project'
+
+# tia_portal_plc_instance_db_create: create an instance DB of an FB via Openness.
+Register-Tool 'tia_portal_plc_instance_db_create' 'Create an instance DB for an existing FB in the bound PLC (Openness CreateInstanceDB). dryRun previews without mutation; name must be unique.' @{
+    type = 'object'
+    properties = @{
+        name = @{ type = 'string'; description = 'Name of the instance DB to create.' }
+        instanceOfName = @{ type = 'string'; description = 'Name of the FB this DB is an instance of.' }
+        plcName = @{ type = 'string'; description = 'Optional PLC name (defaults to first PLC).' }
+        number = @{ type = 'integer'; description = 'Optional block number; 0 = auto-numbered.' }
+        dryRun = @{ type = 'boolean'; description = 'Preview without creating.' }
+    }
+    required = @('name', 'instanceOfName')
+} {
+    param($envCtx, $toolArgs)
+    $name = [string]$toolArgs.name
+    $inst = [string]$toolArgs.instanceOfName
+    if ([string]::IsNullOrWhiteSpace($name) -or [string]::IsNullOrWhiteSpace($inst)) {
+        return (New-NativeFail 'validation_error' 'name and instanceOfName are required.')
+    }
+    $plcs = Get-PlcSoftwares $envCtx.project $toolArgs.plcName
+    if ($plcs.Count -eq 0) { return (New-NativeFail 'validation_error' 'No matching PLC found in the bound project.') }
+    $blocks = $plcs[0].BlockGroup.Blocks
+    $existing = @($blocks | Where-Object { $_.Name -eq $name })
+    if ($existing.Count -gt 0) { return (New-NativeFail 'validation_error' "block '$name' already exists.") }
+    if (-not @($blocks | Where-Object { $_.Name -eq $inst }).Count) {
+        return (New-NativeFail 'validation_error' "FB '$inst' not found in the bound PLC.")
+    }
+    if ($toolArgs.dryRun) {
+        return (New-NativeOk @{ name = $name; instanceOf = $inst; dryRun = $true; wouldCreate = $true; changed = $false })
+    }
+    $method = $null
+    try { $method = $blocks.GetType().GetMethod('CreateInstanceDB') } catch { }
+    if (-not $method) { return (New-NativeFail 'environment' 'Openness CreateInstanceDB method not available.') }
+    try {
+        $num = if ($null -ne $toolArgs.number) { [int]$toolArgs.number } else { 0 }
+        [void]$method.Invoke($blocks, @($name, ($num -eq 0), $num, $inst))
+    } catch {
+        return (New-NativeFail 'engineering_rejected' $_.Exception.Message)
+    }
+    return (New-NativeOk @{ name = $name; instanceOf = $inst; saved = $false; note = 'Held in memory. Call save_project to persist.' })
+} $null 'plc'
+
+# tia_portal_plc_block_import_xml: import a full SimaticML XML document into the
+# bound PLC, optionally deleting the existing block first (bypasses the
+# .s7dcl-only normalization of update_block_logic).
+Register-Tool 'tia_portal_plc_block_import_xml' 'Import a full SimaticML XML export (--- FILE: X.xml --- document) into the bound PLC. The wrapper update_block_logic path only forwards the source sections; this tool imports the complete document, which is what mixed SCL/LAD blocks need. dryRun validates only. deleteFirst=true removes the existing block (delete dependent instance DBs first).' @{
+    type = 'object'
+    properties = @{
+        filePath = @{ type = 'string'; description = 'XML path inside the workspace root (must start with --- FILE: <block>.xml ---).' }
+        blockName = @{ type = 'string'; description = 'Block name (must match the Name element inside the XML).' }
+        plcName = @{ type = 'string'; description = 'Optional PLC name (defaults to first PLC).' }
+        deleteFirst = @{ type = 'boolean'; description = 'Delete an existing block with that name before importing.' }
+        dryRun = @{ type = 'boolean'; description = 'Preview without importing.' }
+    }
+    required = @('filePath', 'blockName')
+} {
+    param($envCtx, $toolArgs)
+    $full = Assert-UnderRoot $toolArgs.filePath 'filePath'
+    if (-not (Test-Path -LiteralPath $full)) { return (New-NativeFail 'validation_error' "file '$full' does not exist.") }
+    $name = [string]$toolArgs.blockName
+    if ([string]::IsNullOrWhiteSpace($name)) { return (New-NativeFail 'validation_error' 'blockName is required.') }
+    $raw = [IO.File]::ReadAllText($full)
+    if ($raw -notmatch '--- FILE: .*\.xml ---') { return (New-NativeFail 'validation_error', 'document must contain the --- FILE: <block>.xml --- header') }
+    if ($raw -notmatch [regex]::Escape("<Name>$name</Name>")) { return (New-NativeFail 'validation_error', "the document does not declare a block named '$name'") }
+    # Siemens' Import() reads the file as raw SimaticML; the MCP '--- FILE:' header
+    # and any BOM must be stripped first.
+    $clean = $raw -replace '^\uFEFF', '' -replace '(?m)^--- FILE: .*\.xml ---\r?\n', ''
+    if ($clean -ne $raw) { [IO.File]::WriteAllText($full, $clean) }
+    $plcs = Get-PlcSoftwares $envCtx.project $toolArgs.plcName
+    if ($plcs.Count -eq 0) { return (New-NativeFail 'validation_error' 'No matching PLC found in the bound project.') }
+    $blocks = $plcs[0].BlockGroup.Blocks
+    $existing = @($blocks | Where-Object { $_.Name -eq $name })
+    if ($toolArgs.dryRun) {
+        return (New-NativeOk @{ block = $name; file = $full; dryRun = $true; exists = ($existing.Count -gt 0); wouldImport = $true; changed = $false })
+    }
+    if ($existing.Count -gt 0) {
+        if (-not $toolArgs.deleteFirst) {
+            return (New-NativeFail 'validation_error' "block '$name' already exists; pass deleteFirst=true to replace it.")
+        }
+        try { $existing[0].Delete() } catch { return (New-NativeFail 'engineering_rejected' "delete of '$name' failed: $($_.Exception.Message)") }
+    }
+    try {
+        $blocks.Import((New-Object System.IO.FileInfo($full)), [Siemens.Engineering.ImportOptions]::Override)
+    } catch {
+        return (New-NativeFail 'engineering_rejected' ($_.Exception.Message))
+    }
+    return (New-NativeOk @{ block = $name; file = $full; saved = $false; note = 'Held in memory. Call save_project to persist.' })
+} $null 'plc'
 
 # tia_portal_watch_table_generate: build a SimaticML watch table from s7_config
 # variables and import it into the bound PLC (V21 has no programmatic entry API).

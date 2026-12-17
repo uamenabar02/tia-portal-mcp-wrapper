@@ -1,0 +1,37 @@
+{
+  "_note": "Live-variable channel router configuration. Read by tools/s7/live_router.py, which tia_portal_live_router drives. No credentials in this file: users and passwords come from the environment variables named below (S7_OPCUA_*, S7_WEBAPI_*), so nothing secret is ever a tool argument or committed here. plc_ip/rack/slot for the s7comm channel live in s7_config.json (set with tia_portal_s7_debug operation=setip). The opcua and webapi URLs below are per-machine: edit them to the CPU you want to reach.",
+  "preference_order": [
+    "s7comm",
+    "opcua",
+    "webapi"
+  ],
+  "s7comm": {
+    "enabled": true,
+    "_note": "S7comm over TCP 102 with the bundled snap7 client. Requires the CPU option 'Permit access with PUT/GET communication from remote partners' and EnableLegacyCommunication=True. Nothing to configure here beyond s7_config.json."
+  },
+  "opcua": {
+    "enabled": true,
+    "endpoint": "opc.tcp://192.168.20.20:4840",
+    "security_policy": "",
+    "user_env": "S7_OPCUA_USER",
+    "password_env": "S7_OPCUA_PASSWORD",
+    "_note": "OPC UA server of the CPU (TCP 4840). Independent of the PUT/GET setting, so it survives when S7comm is closed. Optional dependency: python -m pip install asyncua. Set security_policy (e.g. Basic256Sha256) to require a signed/encrypted session; with the empty string the client allows an unsecured endpoint too."
+  },
+  "webapi": {
+    "enabled": true,
+    "base_url": "https://192.168.20.20",
+    "jsonrpc_path": "/api/jsonrpc",
+    "verify_tls": false,
+    "user_env": "S7_WEBAPI_USER",
+    "password_env": "S7_WEBAPI_PASSWORD",
+    "_note": "CPU web server Web API (HTTPS POST /api/jsonrpc, JSON-RPC 2.0). Needs a web-server user and a watch table assigned to the web server (tia_portal_watch_table_web_enable). verify_tls=false accepts the CPU self-signed certificate; set true when a trusted certificate is installed. The method names below come from the Siemens 'Webserver' function manual (entry 59193560), which is not part of the offline documentation corpus, so they stay editable here.",
+    "methods": {
+      "login": "Api.Login",
+      "logout": "Api.Logout",
+      "ping": "Api.Ping",
+      "read": "Api.Read",
+      "write": "Api.Write",
+      "read_operating_mode": "Plc.ReadOperatingMode"
+    }
+  }
+}

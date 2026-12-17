@@ -239,3 +239,73 @@ via the same Openness path. Verified: dryRun preview, apply, and
 `watch_table_list` showing all three entries in a fresh session.
 `watch_table_list` itself was fixed to parse the fully-qualified
 SimaticML element names (incident #48).
+
+## Live channel routing (S7comm is not guaranteed on a plant)
+
+S7comm (TCP 102) is the fastest live channel and the first one to disappear:
+on a plant CPU "Permit access with PUT/GET communication from remote partners"
+is off by default and IT keeps it off on purpose, and PG communication is
+restricted too. One live API covers all of them:
+
+    tia_portal_live_router
+      probe | channels | read | watch | snapshot | write | restore | diag
+
+**Always start with `probe`.** It reports every channel in preference order
+(s7comm -> opcua -> webapi), whether it answers now, why it does not, and the
+concrete fix. `read/watch/snapshot/write/restore` then run over the first
+channel that answers unless `channel` pins one.
+
+| Channel | Endpoint | Survives PUT/GET off? | Needs | Speed |
+|---|---|---|---|---|
+| s7comm | TCP 102 | **no** | PUT/GET enabled, `EnableLegacyCommunication=True`, standard-layout DBs, PLCSIM TCP/IP Single Adapter (Softbus serves no TCP client) | ms |
+| opcua | TCP 4840 | **yes** | OPC UA server activated in the CPU properties; `python -m pip install asyncua` (optional dependency) | ms |
+| webapi | HTTPS `/api/jsonrpc` | **yes** | web server activated in the CPU properties, a web-server user, and a watch table assigned to the web server | 100s of ms |
+| TIA online watch table | TCP 102 (PG) | separate mechanism (Secure PG/PC + access level + Anonymous user rights) | a human in front of TIA; the MCP cannot read GUI monitor columns | slowest |
+
+Docs basis: *Functional description of S7-1200 CPUs* -> "Restriction of
+communication services" (page 64) for what PUT/GET-off really blocks,
+*Configuring automation systems* -> "Information about the web server" (page 21)
+for the Web API URL, and the *TIA Portal Openness* manual -> "Assigning watch &
+force tables for web server and PLC display" (page 252) for the
+`WatchAndForceTableAccessManager` service used to enable it.
+
+### The two engineering-time moves that make the fallback real
+
+Channels are not created by the tool, they are created in the project:
+
+1. **Web server + watch table** (works even with PUT/GET off): activate the
+   web server in the CPU properties (HTTPS only), then
+   `tia_portal_watch_table_web_enable` assigns an existing watch table with
+   `access=Read` (read only) or `access=Write` (TIA UI "Read/Write"). Held in
+   memory until `save_project`, and only served by the CPU after a
+   hardware+software download. `operation=open` lists the current rules.
+   Verified: the service resolves on an S7-1500, the table is found, and
+   `Create` fails with "Operation cannot be performed when the web server is
+   disabled" until the CPU property is set - which is the correct diagnosis
+   to hand back.
+2. **OPC UA server**: activate in the CPU properties (OPC UA > Server >
+   General), then `python -m pip install asyncua` and probe again. The client
+   resolves `DB.Member` paths through the server address space
+   (Objects/.../DataBlocksGlobal/<db>/<member>), so symbolic names from
+   `s7_config.json` keep working.
+
+### Write contract is identical on every channel
+
+`dryRun` defaults to true; a real write needs `dryRun=false`, a `reason`, and
+the variable in `allow_write` of `s7_config.json`; safety-related names also
+need `allowSafety=true`; writes are journalled as `WRITE` lines copied into the
+project action journal; `restore` replays the snapshot. Channel credentials are
+never tool arguments: `S7_OPCUA_USER`/`S7_OPCUA_PASSWORD` and
+`S7_WEBAPI_USER`/`S7_WEBAPI_PASSWORD` are read from the environment by
+`tools/s7/live_router.py`.
+
+### Verification without a PLC
+
+`python.exe tools\s7\selftest_live_router.py` (from the installed package
+folder) starts a local OPC UA server and
+a local JSON-RPC Web API stub and exercises both transports through the router
+(probe, read, dryRun write, apply, read-back, policy refusal, snapshot,
+restore, unresolved variable, missing credentials, server-side rejection).
+When `S7_PLC_IP` points at a reachable CPU it also exercises the s7comm channel
+live - 22/22 checks pass on this machine. The test arms `allow_write` for the
+duration and restores it afterwards; every write is journalled with its reason.

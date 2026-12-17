@@ -22,6 +22,7 @@ Two intertwined disciplines, one rule above both:
 | WinCC Unified screens, items, tags, IO fields, scripts, dynamizations, faceplates | `references/programming/hmi.md` |
 | Safety/F-program work, legitimation passwords, downloads, PLCSIM Advanced, going online | `references/programming/safety-online.md` |
 | Live variable values, watch tables, troubleshooting a running program | `references/mcp/workflows.md` (Live troubleshooting) |
+| S7comm is closed on the plant (PUT/GET off) and you need live values anyway; choosing a live channel | `references/mcp/workflows.md` (Live channel routing) |
 | Any MCP operation: bind/read/write/compile/save sequences, tool choice, dashboard | `references/mcp/workflows.md` |
 | Something MCP/Openness-related failed, timed out, or behaved unexpectedly | `references/mcp/pitfalls.md` **and** `references/mcp/incidents.md` (check for this issue before inventing a new theory) |
 | You just diagnosed and solved an issue with the MCP, TIA, or this skill | `references/mcp/incidents.md` — **mandatory update, see below** |
