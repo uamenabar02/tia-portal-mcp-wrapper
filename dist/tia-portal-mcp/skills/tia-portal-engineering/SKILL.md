@@ -21,6 +21,7 @@ Two intertwined disciplines, one rule above both:
 | Building/editing LAD rungs or GRAPH sequences; UDT happy paths | `references/programming/ladder-graph.md` |
 | WinCC Unified screens, items, tags, IO fields, scripts, dynamizations, faceplates | `references/programming/hmi.md` |
 | Safety/F-program work, legitimation passwords, downloads, PLCSIM Advanced, going online | `references/programming/safety-online.md` |
+| Live variable values, watch tables, troubleshooting a running program | `references/mcp/workflows.md` (Live troubleshooting) |
 | Any MCP operation: bind/read/write/compile/save sequences, tool choice, dashboard | `references/mcp/workflows.md` |
 | Something MCP/Openness-related failed, timed out, or behaved unexpectedly | `references/mcp/pitfalls.md` **and** `references/mcp/incidents.md` (check for this issue before inventing a new theory) |
 | You just diagnosed and solved an issue with the MCP, TIA, or this skill | `references/mcp/incidents.md` — **mandatory update, see below** |

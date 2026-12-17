@@ -191,3 +191,43 @@ response sizes (the token bill), not just document sizes.
 `read-only`: 9-ish safest tools, zero mutation (docs tools included).
 `read-write`: + writes/compile/lifecycle (lifecycle prompts once each).
 There is no mode that skips block guards.
+
+## Live troubleshooting: watch tables and live values
+
+The toolchain already contains most of what is needed — do not build a
+parallel live-value stack:
+
+- `tia_portal_s7_config` regenerates `tools/s7/s7_config.json` from the
+  bound project: standard-layout DB members become symbolic names with
+  byte/bit offsets (optimized DBs are invisible to S7 and reported as
+  skipped).
+- `tia_portal_s7_debug` reads/writes those symbols over S7comm TCP 102.
+  `operation=read|watch|snapshot` accept **`names`** (array of symbolic
+  variables) and **`structured=true`** for machine-readable JSON;
+  `watch` supports `interval`, `count` and `delta` against a baseline
+  snapshot. `operation=write|pulse` accept `name` (or `names[0]`) with the
+  standing policy: `dryRun` defaults to true, real writes need `reason`
+  and `allow_write`, safety-related names need `allowSafety`, all writes
+  are journalled and `restore` replays the auto-created pre-write snapshot.
+- `tia_portal_watch_table_list` / `_write` (create/delete/export/import)
+  manage the **TIA GUI** watch table. V21 Openness cannot create watch
+  entries programmatically — generate a SimaticML XML and use
+  `operation=import`, then verify by listing in a **fresh session** (the
+  create/delete path can commit yet hang the caller).
+
+### Two channels, do not confuse them
+
+| Channel | Gives | Needs |
+|---|---|---|
+| TIA GUI watch table + online | Native symbolic monitoring for the human | PLCSIM Softbus or TIA online connection; human looks at GUI |
+| S7comm live values | Agent-visible JSON values, polling/deltas | CPU reachable at TCP 102, standard-layout DBs, PUT/GET + classic PG enabled, `s7_config` generated; **PLCSIM Softbus mode serves no TCP client** — switch the instance to TCP/IP Single Adapter or use a real PLC |
+
+### Recommended sequence
+
+bind → `tia_portal_s7_config` → `s7_debug diag` → `s7_debug read/watch`
+with explicit `names` + `structured=true` → (optional guarded write with
+dryRun first, then restore) → generate/import a TIA watch table for the
+GUI → verify via `watch_table_list` in a fresh session.
+
+Never write live values to a real CPU without explicit instruction;
+keep the dryRun/allowlist/journal/restore policy intact.

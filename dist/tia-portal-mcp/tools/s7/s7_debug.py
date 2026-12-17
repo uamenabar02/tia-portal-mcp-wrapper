@@ -210,10 +210,17 @@ def show(tag, vals, cfg, only=None, force=False):
         print(f'  {group}: ' + ', '.join(items))
 
 
+def _emit(tag, vals, cfg, only=None, force=False):
+    if getattr(args_global, 'json', False):
+        print(json.dumps(vals))
+    else:
+        show(tag, vals, cfg, only, force=force)
+
+
 def cmd_read(args, cfg, client):
     only = {resolve_name(cfg, n) for n in args.names} if args.names else None
     vals = read_all(client, cfg, only)
-    show('snapshot', vals, cfg, only, force=True)
+    _emit('snapshot', vals, cfg, only, force=True)
     return vals
 
 
@@ -233,7 +240,10 @@ def cmd_snapshot(args, cfg, client):
     vals = read_all(client, cfg, args.names)
     path = Path(args.file) if args.file else SNAPSHOT_PATH
     _write_snapshot(path, vals, cfg.get('plc_ip', ''))
-    show(f'snapshot saved to {path}', vals, cfg, force=True)
+    if getattr(args_global, 'json', False):
+        print(json.dumps({'file': str(path), 'values': vals}))
+    else:
+        show(f'snapshot saved to {path}', vals, cfg, force=True)
     return vals
 
 
@@ -254,6 +264,8 @@ def cmd_watch(args, cfg, client):
             seen.update(changed)
             print(f'  t+{(i + 1) * args.interval:6.1f}s  '
                   + (', '.join(f'{k.split(".")[-1]}: {a}->{b}' for k, (a, b) in changed.items()) or '-'))
+        elif getattr(args_global, 'json', False):
+            print(json.dumps({'t': round((i + 1) * args.interval, 2), 'values': cur}))
         else:
             show(f't+{(i + 1) * args.interval:.1f}s', cur, cfg, only)
     if args.delta:
@@ -413,6 +425,7 @@ def main():
     ap.add_argument('--filter', default='', help='only variables whose full name contains this text')
     ap.add_argument('--limit', type=int, default=0, help='maximum number of variables to return (0 = all)')
     ap.add_argument('--offset', type=int, default=0, help='skip this many variables after filtering')
+    ap.add_argument('--json', action='store_true', help='machine-readable JSON for read/watch/snapshot')
     sub = ap.add_subparsers(dest='command', required=True)
 
     p = sub.add_parser('config', help='show configuration')
@@ -470,12 +483,17 @@ def main():
     p.set_defaults(func=cmd_dump)
 
     args = ap.parse_args()
+    global args_global
+    args_global = args
     page_meta = None
     if args.command in ('config', 'setip'):
         return args.func(args, cfg, None)
     if args.filter or args.limit or args.offset:
         args.names, page_meta = paged_names(cfg, args)
-    client, used_ip = connect(cfg, args.ip)
+    try:
+        client, used_ip = connect(cfg, args.ip)
+    except Exception as exc:
+        raise SystemExit(f'Cannot connect to PLC at {args.ip or cfg.get("plc_ip", "<unset>")}:102 - {exc}')
     print(f'connected to {used_ip}:102')
     if page_meta:
         print('--- page: ' + json.dumps(page_meta) + ' ---')

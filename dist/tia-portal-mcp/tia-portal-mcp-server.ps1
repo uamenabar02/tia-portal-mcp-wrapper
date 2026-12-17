@@ -1764,12 +1764,14 @@ Register-Tool 'tia_portal_watch_table_list' 'List PLC watch tables and force tab
 # tia_portal_s7_debug: live PLC variables over S7comm via the bundled python-snap7 client.
 # Reads/writes the PLC itself (TCP 102), so it also works with a real PLC. The IP,
 # rack/slot, DB numbers and byte offsets live in tools\s7\s7_config.json.
-Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7comm (TCP 102) with the bundled Python client. WRITE POLICY: dryRun defaults to true; real writes require dryRun=false, a reason, and the variable name in allow_write in s7_config.json (safety-related names additionally need allowSafety=true). Writes are journalled with old/new values and can be undone with operation=restore. REQUIRES: bound project configured by tia_portal_s7_config; CPU PUT/GET enabled; target DBs standard-layout; EnableLegacyCommunication=True (TLS-only returns 0x81 0x04); TCP 102 reachable (PLCSIM needs virtual-adapter mode, not Softbus). Run operation=doctor on failure. No PLCSIM API; works with a real PLC.' @{
+Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7comm (TCP 102) with the bundled Python client. LIVE WATCH: operation=read|watch|snapshot accepts `names` (array of symbolic variables from s7_config.json) and `structured=true` for JSON values; watch supports interval/count/delta. WRITE POLICY: dryRun defaults to true; real writes require dryRun=false, a reason, and the variable name in allow_write in s7_config.json (safety-related names additionally need allowSafety=true). Writes are journalled with old/new values and can be undone with operation=restore. REQUIRES: bound project configured by tia_portal_s7_config; CPU PUT/GET enabled; target DBs standard-layout; EnableLegacyCommunication=True (TLS-only returns 0x81 0x04); TCP 102 reachable (PLCSIM needs virtual-adapter mode, not Softbus). Run operation=doctor on failure. No PLCSIM API; works with a real PLC.' @{
     type = 'object'
     properties = @{
         operation = @{ type = 'string'; enum = @('config','setip','read','watch','snapshot','write','pulse','reset','restore','diag','dump','doctor'); description = 'What to do.' }
         ip = @{ type = 'string'; description = 'PLC IP override for this call (setip persists it).' }
         name = @{ type = 'string'; description = 'Variable name for write/pulse (e.g. RawSetpoint, Ack).' }
+        names = @{ type = 'array'; items = @{ type = 'string' }; description = 'Variables to read/watch/snapshot (e.g. ["DB_AdvancedInput.Enable","DB_AdvancedInput.RawSetpoint"]). Omit to use all variables in s7_config.json.' }
+        structured = @{ type = 'boolean'; description = 'read/watch/snapshot: emit machine-readable JSON instead of text.' }
         value = @{ type = 'string'; description = 'New value for write.' }
         seconds = @{ type = 'number'; description = 'Pulse duration in seconds for pulse.' }
         interval = @{ type = 'number'; description = 'Watch sampling interval in seconds.' }
@@ -1792,6 +1794,9 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
     $pyCmd = Get-Command 'python.exe' -ErrorAction SilentlyContinue
     if (-not $pyCmd) { return (New-NativeFail 'environment' 'python.exe not found on PATH.') }
     $op = [string]$toolArgs.operation
+    if (-not $toolArgs.name -and @($toolArgs.names).Count -gt 0) {
+        $toolArgs.name = [string]@($toolArgs.names)[0]
+    }
     $mutating = @('write','pulse','reset','restore') -contains $op
     $dry = $true
     if ($null -ne $toolArgs.dryRun) { $dry = [bool]$toolArgs.dryRun }
@@ -1908,6 +1913,7 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
     } else {
         if ($toolArgs.ip) { [void]$cli.Add('--ip'); [void]$cli.Add([string]$toolArgs.ip) }
         if ($toolArgs.filter) { [void]$cli.Add('--filter'); [void]$cli.Add([string]$toolArgs.filter) }
+        if ($toolArgs.structured) { [void]$cli.Add('--json') }
         if ($toolArgs.limit) { [void]$cli.Add('--limit'); [void]$cli.Add([string]$toolArgs.limit) }
         if ($toolArgs.offset) { [void]$cli.Add('--offset'); [void]$cli.Add([string]$toolArgs.offset) }
         if ($mutating -and $dry) { [void]$cli.Add('--dry-run') }
@@ -1915,6 +1921,9 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
         if ($mutating -and $toolArgs.allowSafety) { [void]$cli.Add('--allow-safety') }
         [void]$cli.Add($op)
         switch ($op) {
+            'read' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } } }
+            'watch' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } } }
+            'snapshot' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } } }
             'write' { if (-not $toolArgs.name -or $null -eq $toolArgs.value) { return (New-NativeFail 'validation_error' 'write needs name and value.') }; [void]$cli.Add([string]$toolArgs.name); [void]$cli.Add([string]$toolArgs.value) }
             'pulse' { if (-not $toolArgs.name) { return (New-NativeFail 'validation_error' 'pulse needs name.') }; [void]$cli.Add([string]$toolArgs.name); if ($toolArgs.seconds) { [void]$cli.Add([string]$toolArgs.seconds) } }
             'watch' { if ($toolArgs.interval) { [void]$cli.Add('--interval'); [void]$cli.Add([string]$toolArgs.interval) }; if ($toolArgs.count) { [void]$cli.Add('--count'); [void]$cli.Add([string]$toolArgs.count) }; if ($toolArgs.delta) { [void]$cli.Add('--delta') }; if ($toolArgs.baseline) { [void]$cli.Add('--baseline'); [void]$cli.Add([string]$toolArgs.baseline) } }

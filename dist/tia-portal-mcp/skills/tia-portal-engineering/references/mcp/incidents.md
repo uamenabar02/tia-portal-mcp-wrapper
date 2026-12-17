@@ -93,3 +93,10 @@ GRAPH BranchRef/AltBegin/SimBegin wiring with tested build rules.
 ## 2026-11 — Original material-pool case (closed)
 
 - Material-pool IO fields blank/brown: root cause was a PLC-side write/write race in a recipes FB plus the field's own BackColor script; fixed in the PLC with a guarded state machine and index-preserving copy. The apparent off-by-one between PLC and HMI element indices is the documented 1-based PLC / 0-based HMI mapping, **not** a bug. No HMI change was needed. Generic pattern details are in `../programming/hmi.md`; no recurrence.
+
+## 2026-12-17 — Live-watch implementation findings
+
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 46 | MCP could only read all variables or one `--filter` substring; `s7_debug.py` itself already supports multiple names | Wrapper schema/handler never exposed CLI `names`, and CLI output was text only | Added `names` (array) + `structured` to `tia_portal_s7_debug`; forwarded as positional names for read/watch/snapshot and `--json` for machine-readable output; `name` falls back to `names[0]` for write/pulse | read with 2 names + structured reached the TCP connect (argparse clean); config still works | FIXED |
+| 47 | S7 connect failures leaked a raw Python traceback to the AI | `connect()` exception uncaught in `s7_debug.main` | Catch and emit a clean `Cannot connect to PLC at <ip>:102 - <reason>` runtime error | typed failure returned from MCP | FIXED |
