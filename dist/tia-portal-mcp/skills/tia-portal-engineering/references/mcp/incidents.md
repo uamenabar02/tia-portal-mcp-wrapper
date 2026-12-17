@@ -108,3 +108,17 @@ GRAPH BranchRef/AltBegin/SimBegin wiring with tested build rules.
 | 48 | `watch_table_list` reported `entries=[]` for every table although the cached XML contained 16/3 entries | SimaticML element names are fully qualified (`SW.WatchAndForceTables.PlcWatchTableEntry`); XPath matched only the short `local-name()` | Use `contains(local-name(),"PlcWatchTableEntry")` / `PlcForceTableEntry` in `Get-WatchTableXmlEntries` | fresh-session list: MotorWatch 16 entries, generated table 3 entries | FIXED |
 | 49 | New TCP single-adapter instance `PLC_1_WATCH` connected at TCP 102 but CPU was STOP and DB3/DB4 did not exist | Instance created fresh without a program download (mode change itself does not erase a program, but this was a new instance) | User must download MotorDemo to that instance from TIA GUI before live S7 reads; MCP cannot download for an attached GUI | `s7 diag`: CPU1500 (PLCSIM), state STOP, DB reads 0x0a | PROCEDURE |
 | 50 | All `s7_debug` calls failed with "property 'name' not found" after adding a `names[0]` fallback | JSON toolArgs PSCustomObject is read-only; assigning `$toolArgs.name` throws | Compute `$effectiveName` locally and use it for policy checks and CLI args; never assign to toolArgs | diag/read/generate flows succeeded after fix | FIXED |
+
+## 2026-12-17 — Live write/delta proof findings
+
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 51 | `s7_debug operation=restore` refused: "MaxRate is not in allow_write" — the undo path was blocked by the same policy as new writes | Restore replays whole auto-snapshot (19 variables, incl. safety-name matches); allow_write/safety check applied to it | Restore is now exempt from allow_write/safety policy (still requires reason and dryRun=false); `s7_debug` marks restored writes with `restore=True` so `_write_one` skips the check | restore applied, RawSetpoint back to 0.0 | FIXED |
+| 52 | `structured=true` output still mixed a `connected to …:102` line with JSON | Connect message printed unconditionally | Suppress the connect line in JSON mode | read/watch output is pure JSON lines | FIXED |
+
+Live proof (PLC_1_WATCH, TCP/IP Single Adapter, X2 `192.168.20.20`):
+`s7 diag` → CPU 1515TF-2 PN RUN, DB3 35 bytes / DB4 1 byte readable;
+`read(names=[Enable,RawSetpoint,FaultCode,MotorEnable], structured=true)`
+→ all four values; `watch` 6 JSON samples; guarded write
+dryRun 0.0→42.0 preview, apply 42.0, delta watch showed `0.0->42.0`,
+restore returned 0.0.

@@ -1811,7 +1811,9 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
         $cfgPathLocal = Join-Path $PSScriptRoot 'tools\s7\s7_config.json'
         $cfgLocal = $null
         if (Test-Path -LiteralPath $cfgPathLocal) { try { $cfgLocal = Get-Content -LiteralPath $cfgPathLocal -Raw | ConvertFrom-Json } catch { } }
-        if (-not $dry) {
+        # restore replays values captured by our own auto-snapshot; requiring
+        # allow_write for every snapshotted variable would make undo impossible.
+        if ((-not $dry) -and ($op -ne 'restore')) {
             $allowed = @()
             if ($cfgLocal -and $cfgLocal.allow_write) { $allowed = @($cfgLocal.allow_write) }
             $targetName = $effectiveName

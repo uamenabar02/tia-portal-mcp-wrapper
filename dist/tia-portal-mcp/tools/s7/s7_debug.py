@@ -309,7 +309,8 @@ def _write_one(args, cfg, client, key, value):
     if dry:
         print(f'WRITE {key} dryRun=True old={before} proposed={value} reason={reason!r}')
         return
-    check_write_allowed(cfg, key, reason, bool(getattr(args, 'allow_safety', False)))
+    if not getattr(args, 'restore', False):
+        check_write_allowed(cfg, key, reason, bool(getattr(args, 'allow_safety', False)))
     ensure_restore_snapshot(cfg, client)
     client.db_write(db, int(spec['byte']), payload)
     after = read_all(client, cfg, [key]).get(key)
@@ -349,10 +350,12 @@ def cmd_restore(args, cfg, client):
         raise SystemExit(f'no restore file at {path}; a real write creates one automatically')
     doc = json.loads(path.read_text(encoding='utf-8-sig'))
     vals = doc.get('values', {})
+    restore_args = argparse.Namespace(dry_run=args.dry_run, reason=args.reason,
+                                      allow_safety=True, restore=True)
     for key, value in vals.items():
         if key not in cfg['variables']:
             continue
-        _write_one(args, cfg, client, key, value)
+        _write_one(restore_args, cfg, client, key, value)
 
 
 def cmd_diag(args, cfg, client):
@@ -494,7 +497,8 @@ def main():
         client, used_ip = connect(cfg, args.ip)
     except Exception as exc:
         raise SystemExit(f'Cannot connect to PLC at {args.ip or cfg.get("plc_ip", "<unset>")}:102 - {exc}')
-    print(f'connected to {used_ip}:102')
+    if not getattr(args_global, 'json', False):
+        print(f'connected to {used_ip}:102')
     if page_meta:
         print('--- page: ' + json.dumps(page_meta) + ' ---')
         if not args.names:
