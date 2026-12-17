@@ -63,6 +63,16 @@ GUI step, MCP cannot do it).
 | 37 | Download blocked by "Download password for confidential PLC configuration data / Validate again" | Confidential-config-data password enabled but unset — **different secret** from PLC access-level password (full access/no protection) | Enter the same password twice in that dialog; manual: Online & Diagnostics → Functions → "Password to protect the PLC configuration data" → Set; CPU must be STOP (TIA asks to switch from RUN) | user completed download | PROCEDURE |
 | 38 | `.253:102` TCP "open" misread as PLCSIM instance | `s7oiehsx64.exe` (Siemens S7 online host service) listens on 0.0.0.0:102 | Subnet scan: only .253 answers; Softbus instance never serves TCP; don't use TCP probe as Softbus proof | netstat PID 7360 | DOCUMENTED |
 
+## 2026-12-17 — Skill eval discoveries
+
+| # | Symptom | Root cause | Final solution | Verification | Status |
+|---|---|---|---|---|---|
+| 39 | `plc_read` of `MotorGraphDemo` now fails: "No document could be exported ... know-how-protected and cannot be exported" (both XML and s7dcl paths) | The GRAPH FB acquired know-how protection in the GUI after the December 14 tests (when it was readable with raised budgets); know-how protection blocks Openness export entirely, so no hash and no `plc_write` | Remove know-how protection in the TIA GUI (or accept that a protected block is read-only-invisible to MCP); re-test read with raised budgets after unprotecting. Do not attempt content writes on a protected block | eval case C02, message captured | PROCEDURE |
+| 40 | First `bind_project` in a fresh server session failed with Openness "Security error / timed out"; retry succeeded in 3s | First-attach Openness dialog timing race — same class as #4/#5, not a regression | Retry once; native tools attach independently and remain usable; log as transient (no code change) | eval C00 then direct retry | DOCUMENTED |
+
+Full eval evidence: `skill-eval-report.md` in this folder (11 expected
+behaviors confirmed, no mutations, one new incident).
+
 ## 2026-11 — Original material-pool case (closed)
 
 - Material-pool IO fields blank/brown: root cause was a PLC-side write/write race in a recipes FB plus the field's own BackColor script; fixed in the PLC with a guarded state machine and index-preserving copy. The apparent off-by-one between PLC and HMI element indices is the documented 1-based PLC / 0-based HMI mapping, **not** a bug. No HMI change was needed. Generic pattern details are in `../programming/hmi.md`; no recurrence.
