@@ -648,3 +648,39 @@ no effect on a running session.
 - VCI cannot import/export WinCC Unified **screens** (only HMI script
   modules); a VCI workspace therefore contains script modules
   (`*.hmi.js` / `*.hmi.yml`) but no screens.
+
+## PLCSIM UIA operation triggered a Bitdefender ATC block (2026-12-14)
+
+- **Events (user-confirmed via Bitdefender console screenshots):**
+  12:14 — Advanced Threat Control started a disinfection action on
+  `powershell.exe`, threat `ATC.SuspiciousBehavior.1DF000274E32F7FC`;
+  12:18 — Advanced Threat Control blocked the process, same path and
+  same threat hash. The OpenCode server restarted mid-conversation and
+  every subsequent PowerShell spawn was denied (`os error 5`,
+  disinfection window).
+- **Context:** driving PLCSIM Advanced **V8.0** UI through
+  `tia_portal_plc_sim` (`status`/`start_instance` — UIAutomation
+  desktop-tree enumeration) from a fresh MCP server session, with
+  several other PowerShell server/driver processes alive. Note the
+  November 2026 root cause (dynamic C# `Add-Type -TypeDefinition` +
+  `DllImport` clicker, removed in `a945e85`) is **not** present in the
+  current code — this recurrence used pure UIA patterns only.
+- **Rules:**
+  - Keep `-DisablePlcSim` for unattended/agent sessions; run PLCSIM
+    UIA operations interactively, one short session at a time, never
+    in parallel with other PowerShell-heavy sessions (agent shell +
+    driver + MCP server).
+  - After an ATC block: stop all PowerShell work immediately, wait
+    for the reboot/disinfection to complete, do not retry variations
+    (retries during the window extend the denial and can re-trigger).
+  - A legitimate exclusion for the TIA MCP server + PLCSIM UIA pattern
+    is an IT decision (Bitdefender console) — never bypass it from an
+    agent. The shared guard archive entry is `atc-plcsim-uia-20261214`
+    in `~/.config/opencode/bitdefender-guard/knowledge.json`.
+  - Collateral damage observed afterwards: the disinfection deleted
+    `tia-portal-mcp-server.ps1` (root + dist), the bundled
+    `openness-worker\TiaMcpServer.OpennessWorker.exe`, and
+    `dist\...\tools\s7\s7_config.json`, and real-time protection then
+    **denied git checkout recreation** of those paths ("Permission
+    denied"). Restoring them is a Bitdefender-console action
+    (quarantine restore / exclusion), not an agent workaround.
