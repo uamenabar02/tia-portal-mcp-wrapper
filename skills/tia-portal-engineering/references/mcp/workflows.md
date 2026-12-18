@@ -248,7 +248,7 @@ is off by default and IT keeps it off on purpose, and PG communication is
 restricted too. One live API covers all of them:
 
     tia_portal_live_router
-      probe | channels | read | watch | snapshot | write | restore | diag
+      probe | channels | read | watch | record | snapshot | write | restore | diag
 
 **Always start with `probe`.** It reports every channel in preference order
 (s7comm -> opcua -> webapi), whether it answers now, why it does not, and the
@@ -310,13 +310,48 @@ never tool arguments: `S7_OPCUA_USER`/`S7_OPCUA_PASSWORD` and
 `S7_WEBAPI_USER`/`S7_WEBAPI_PASSWORD` are read from the environment by
 `tools/s7/live_router.py`.
 
+### Recording: file logging of live values (`operation=record`)
+
+A watch table cannot save itself to a file (pure UI; Openness has no live-value
+API - the Openness manual covers only the safety-function `TraceConfiguration`,
+entries 528-530, and the general S7 trace is GUI-only with no API anywhere in
+the corpus). The router's `record` operation fills the gap: it polls the chosen
+channel and appends timestamped rows to a CSV. Read-only - no write policy is
+involved.
+
+- **Modes**: `full` (default) streams every sample; `window` (`preTrigger>0`)
+  keeps the last N samples in a RAM ring buffer and writes them only when the
+  trigger fires (ring + firing sample, then `postTrigger` seconds of streaming;
+  if the trigger never fires the file keeps header rows only).
+- **Trigger**: `Name OP value` with OP in `>= <= == != > <` and value a number
+  or true/false; short names resolve through `s7_config`. The firing sample is
+  marked `trig=1`; the recording ends `postTrigger` seconds after firing
+  (default 2). `duration` bounds every recording (the wrapper waits for the
+  process to exit) and is required when a trigger is set.
+- **CSV**: `#` comment header (started, channel, endpoint, interval, mode,
+  trigger), then `t_ms,t_iso[,trig],<var...>`; bools as true/false; timestamps
+  are host-side (monotonic ms + wall clock).
+- **Rate**: s7comm ~10 Hz for 20 variables on PLCSIM (one batched read per DB
+  group per sample); opcua similar (address space indexed once per recording);
+  webapi slower (one RPC per variable, single login for the whole recording).
+- **Limits**: host-side timestamps and polling, not cycle-synchronous - enough
+  for cause-effect ordering and latency, not a replacement for the CPU-internal
+  Trace (which is GUI-only anyway).
+
+Verified live: 1477 samples / 150 s / 9.8 Hz / 0 gaps; the recording captured a
+rate-fault injection (RawSetpoint 0->800) rippling through 10 variables within
+one sample interval, the ~56 s latched window, the Ack recovery, and the ramp
+down - cause->effect latency resolved to a single 102 ms sample.
+
 ### Verification without a PLC
 
 `python.exe tools\s7\selftest_live_router.py` (from the installed package
 folder) starts a local OPC UA server and
 a local JSON-RPC Web API stub and exercises both transports through the router
 (probe, read, dryRun write, apply, read-back, policy refusal, snapshot,
-restore, unresolved variable, missing credentials, server-side rejection).
-When `S7_PLC_IP` points at a reachable CPU it also exercises the s7comm channel
-live - 22/22 checks pass on this machine. The test arms `allow_write` for the
-duration and restores it afterwards; every write is journalled with its reason.
+restore, unresolved variable, missing credentials, server-side rejection) plus
+the record modes (full, window+trigger, never-fires, invalid trigger).
+21/21 checks pass in stub mode; when `S7_PLC_IP` points at a reachable CPU the
+s7comm channel is exercised live as well (28/28). The test arms `allow_write`
+for the duration and restores it afterwards; every write is journalled with its
+reason.

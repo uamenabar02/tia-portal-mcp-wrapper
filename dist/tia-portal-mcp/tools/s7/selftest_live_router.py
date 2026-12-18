@@ -78,6 +78,17 @@ def read_json_line(text):
     return None
 
 
+def parse_record_csv(path):
+    """Return (header, rows) of a record CSV, skipping '#' comment lines."""
+    import csv as _csv
+    lines = [ln for ln in Path(path).read_text(encoding='utf-8').splitlines()
+             if ln and not ln.startswith('#')]
+    parsed = list(_csv.reader(lines))
+    if not parsed:
+        return None, []
+    return parsed[0], parsed[1:]
+
+
 def live_target_ready():
     try:
         cfg = json.loads(S7CFG.read_text(encoding='utf-8-sig'))
@@ -173,6 +184,46 @@ def opcua_test(cfg_backup):
     p = run_router(['--channel', 'opcua', 'restore', '--file', str(snap)])
     check('opcua restore', 'restored' in p.stdout, p.stdout.strip())
     snap.unlink(missing_ok=True)
+
+    # record: full mode streams every sample, no trig column
+    rec = HERE / 'selftest_record.csv'
+    names2 = ['DB_AdvancedInput.Enable', 'DB_AdvancedInput.RawSetpoint']
+    p = run_router(['--json', '--channel', 'opcua', 'record', '--duration', '1',
+                    '--interval', '0.1', '--out', str(rec)] + names2)
+    doc = read_json_line(p.stdout) or {}
+    hdr, rows = parse_record_csv(rec) if rec.exists() else (None, [])
+    check('opcua record full', doc.get('samples', 0) >= 5 and bool(hdr)
+          and hdr[0] == 't_ms' and 'trig' not in hdr
+          and doc.get('mode') == 'full',
+          json.dumps({k: doc.get(k) for k in ('samples', 'rate_hz', 'mode')}))
+
+    # record: window mode + trigger that is already true -> ring flush + trig=1
+    p = run_router(['--json', '--channel', 'opcua', 'record', '--duration', '3',
+                    '--interval', '0.05', '--trigger', 'DB_AdvancedInput.Enable==false',
+                    '--pre-trigger', '5', '--post-trigger', '0.3', '--out', str(rec)] + names2)
+    doc = read_json_line(p.stdout) or {}
+    hdr, rows = parse_record_csv(rec) if rec.exists() else (None, [])
+    ti = hdr.index('trig') if hdr and 'trig' in hdr else -1
+    n_trig = sum(1 for r in rows if ti >= 0 and r[ti] == '1')
+    check('opcua record window+trigger', doc.get('trigger_fired') is True
+          and len(rows) >= 6 and n_trig >= 1 and doc.get('mode') == 'window',
+          json.dumps({'rows': len(rows), 'trig': n_trig}))
+
+    # record: window mode, trigger never fires -> header-only file
+    p = run_router(['--json', '--channel', 'opcua', 'record', '--duration', '0.5',
+                    '--interval', '0.05', '--trigger', 'DB_AdvancedInput.RawSetpoint>99999',
+                    '--pre-trigger', '5', '--out', str(rec)] + names2)
+    doc = read_json_line(p.stdout) or {}
+    hdr, rows = parse_record_csv(rec) if rec.exists() else (None, [])
+    check('opcua record never fires', doc.get('trigger_fired') is False
+          and len(rows) == 0 and rec.exists(), json.dumps({'rows': len(rows)}))
+
+    # record: invalid trigger expression is refused cleanly
+    p = run_router(['--channel', 'opcua', 'record', '--trigger', 'garbage!!',
+                    '--duration', '1'], expect_ok=False)
+    check('record invalid trigger', 'cannot parse trigger' in (p.stdout + p.stderr),
+          (p.stdout + p.stderr).strip()[-80:])
+    rec.unlink(missing_ok=True)
     stop.set()
     time.sleep(0.3)
 
@@ -287,6 +338,18 @@ def webapi_test():
                     '--reason', 'selftest policy'], env=creds, expect_ok=False)
     check('webapi write policy refuse', 'REFUSED' in (p.stdout + p.stderr)
           and 'allow_write' in (p.stdout + p.stderr), (p.stdout + p.stderr).strip()[-100:])
+
+    # record over one persistent web session (single login for the whole run)
+    rec = HERE / 'selftest_record_web.csv'
+    p = run_router(['--json', '--channel', 'webapi', 'record', '--duration', '0.6',
+                    '--interval', '0.1', '--out', str(rec),
+                    'DB_AdvancedInput.Enable', 'DB_AdvancedInput.RawSetpoint'], env=creds)
+    doc = read_json_line(p.stdout) or {}
+    hdr, rows = parse_record_csv(rec) if rec.exists() else (None, [])
+    check('webapi record', doc.get('samples', 0) >= 3 and bool(hdr)
+          and hdr[2] == 'DB_AdvancedInput.Enable',
+          json.dumps({'samples': doc.get('samples'), 'cols': len(hdr or [])}))
+    rec.unlink(missing_ok=True)
     holder[0].shutdown()
 
 
@@ -325,6 +388,17 @@ def s7comm_live_test(ip):
                    expect_ok=False)  # restore is policy-exempt; failure only if no file
     check('s7comm restore', 'restored' in p.stdout, p.stdout.strip())
     snap.unlink(missing_ok=True)
+
+    # record is read-only: a bounded 1 s run must produce a well-formed CSV
+    rec = HERE / 'selftest_record_live.csv'
+    p = run_router(['--json', 'record', '--duration', '1', '--interval', '0.1',
+                    '--out', str(rec)])
+    doc = read_json_line(p.stdout) or {}
+    hdr, rows = parse_record_csv(rec) if rec.exists() else (None, [])
+    check('s7comm record', doc.get('channel') == 's7comm' and doc.get('samples', 0) >= 5
+          and bool(hdr) and hdr[0] == 't_ms',
+          json.dumps({'samples': doc.get('samples'), 'rate_hz': doc.get('rate_hz')}))
+    rec.unlink(missing_ok=True)
 
 
 def main():

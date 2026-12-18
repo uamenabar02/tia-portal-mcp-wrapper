@@ -63,7 +63,7 @@ $script:readOnly = ($AccessMode -eq 'read-only')
 $script:trace = [bool]$Trace
 $script:autoApproveOpenness = (-not $NoAutoApproveOpenness)
 $script:uiaApprover = [bool]$UiaApprover
-$script:serverVersion = '1.2.1'
+$script:serverVersion = '1.2.2'
 # ---- Diagnostics log ----
 # Never writes to stdout: stdout carries JSON-RPC only.
 if ([string]::IsNullOrWhiteSpace($LogDir)) { $LogDir = Join-Path $env:LOCALAPPDATA 'TiaPortalMcp\logs' }
@@ -1984,10 +1984,10 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
 # of s7_config.json, safety-related names additionally need allowSafety=true, and
 # every applied write is journalled (WRITE lines -> project action journal) and can
 # be undone with operation=restore.
-Register-Tool 'tia_portal_live_router' 'Read or write live PLC variables through whichever live channel is reachable. Channels in preference order: s7comm (TCP 102, bundled snap7 client, needs CPU "Permit access with PUT/GET" + EnableLegacyCommunication), opcua (OPC UA server of the CPU, TCP 4840, independent of PUT/GET; optional dependency python -m pip install asyncua), webapi (CPU web server Web API, HTTPS POST /api/jsonrpc, JSON-RPC 2.0; needs a web-server user and a watch table assigned to the web server - tia_portal_watch_table_web_enable). operation=probe lists every channel with its reachability, the reason and the fix. read/watch/snapshot write restore then use the first available channel unless channel pins one. Endpoints live in tools\s7\live_channels.json (no credentials in it: user/password come from S7_OPCUA_* / S7_WEBAPI_* environment variables). WRITE POLICY is the same as tia_portal_s7_debug. On a plant CPU where S7comm is closed, the Web API remains usable even with PUT/GET disabled because it is a configured, authorised channel.' @{
+Register-Tool 'tia_portal_live_router' 'Read or write live PLC variables through whichever live channel is reachable. Channels in preference order: s7comm (TCP 102, bundled snap7 client, needs CPU "Permit access with PUT/GET" + EnableLegacyCommunication), opcua (OPC UA server of the CPU, TCP 4840, independent of PUT/GET; optional dependency python -m pip install asyncua), webapi (CPU web server Web API, HTTPS POST /api/jsonrpc, JSON-RPC 2.0; needs a web-server user and a watch table assigned to the web server - tia_portal_watch_table_web_enable). operation=probe lists every channel with its reachability, the reason and the fix. read/watch/record/snapshot write restore then use the first available channel unless channel pins one. operation=record is a READ-ONLY file logger: it polls the chosen channel at interval seconds and appends timestamped rows to a CSV (out). trigger=Name OP value (OP in >= <= == != > <, value a number or true/false, e.g. RawSetpoint>500 or Enable==true) marks the firing sample (trig=1) and ends the recording postTrigger seconds later; duration bounds every recording (the wrapper waits for the process). preTrigger>0 switches to window mode: the last N samples live in a RAM ring buffer and are written only when the trigger fires. Timestamps are host-side; sampling is polling, not cycle-synchronous. Endpoints live in tools\s7\live_channels.json (no credentials in it: user/password come from S7_OPCUA_* / S7_WEBAPI_* environment variables). WRITE POLICY is the same as tia_portal_s7_debug. On a plant CPU where S7comm is closed, the Web API remains usable even with PUT/GET disabled because it is a configured, authorised channel.' @{
     type = 'object'
     properties = @{
-        operation = @{ type = 'string'; enum = @('probe','channels','read','watch','snapshot','write','restore','diag'); description = 'probe/channels = channel availability; the rest run over the best channel.' }
+        operation = @{ type = 'string'; enum = @('probe','channels','read','watch','record','snapshot','write','restore','diag'); description = 'probe/channels = channel availability; the rest run over the best channel.' }
         names = @{ type = 'array'; items = @{ type = 'string' }; description = 'Variables to read/watch/snapshot (e.g. ["DB_AdvancedInput.Enable","DB_AdvancedInput.RawSetpoint"]). Omit = all variables in s7_config.json.' }
         name = @{ type = 'string'; description = 'Variable name for write.' }
         value = @{ type = 'string'; description = 'New value for write.' }
@@ -1996,9 +1996,14 @@ Register-Tool 'tia_portal_live_router' 'Read or write live PLC variables through
         dryRun = @{ type = 'boolean'; description = 'write: preview old/proposed values without writing (default true).' }
         reason = @{ type = 'string'; description = 'Required for real writes (dryRun=false); stored in the audit journal.' }
         allowSafety = @{ type = 'boolean'; description = 'Explicit opt-in for safety-named variables (also needs allow_write).' }
-        interval = @{ type = 'number'; description = 'Watch sampling interval in seconds.' }
+        interval = @{ type = 'number'; description = 'Watch/record sampling interval in seconds (watch default 1, record default 0.1).' }
         count = @{ type = 'integer'; description = 'Number of watch samples.' }
         delta = @{ type = 'boolean'; description = 'watch: report only changes.' }
+        out = @{ type = 'string'; description = 'record: CSV output file (default tools\s7\s7_recording.csv).' }
+        duration = @{ type = 'number'; description = 'record: maximum recording length in seconds; required when trigger is set (default 10 without trigger).' }
+        trigger = @{ type = 'string'; description = 'record: mark/stop condition "Name OP value" with OP in >= <= == != > < and value a number or true/false (e.g. "RawSetpoint>500", "Enable==true").' }
+        preTrigger = @{ type = 'integer'; description = 'record: window mode - keep the last N samples in a RAM ring buffer and write them to the CSV only when the trigger fires.' }
+        postTrigger = @{ type = 'number'; description = 'record: seconds to keep recording after the trigger fires (default 2).' }
         file = @{ type = 'string'; description = 'snapshot: output file; restore: input file.' }
         filter = @{ type = 'string'; description = 'Only variables whose full name contains this text.' }
         limit = @{ type = 'integer'; description = 'Maximum number of variables to return.' }
@@ -2068,6 +2073,13 @@ Register-Tool 'tia_portal_live_router' 'Read or write live PLC variables through
                   if ($toolArgs.interval) { [void]$cli.Add('--interval'); [void]$cli.Add([string]$toolArgs.interval) }
                   if ($toolArgs.count) { [void]$cli.Add('--count'); [void]$cli.Add([string]$toolArgs.count) }
                   if ($toolArgs.delta) { [void]$cli.Add('--delta') } }
+        'record' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } }
+                   if ($toolArgs.out) { [void]$cli.Add('--out'); [void]$cli.Add([string]$toolArgs.out) }
+                   if ($toolArgs.interval) { [void]$cli.Add('--interval'); [void]$cli.Add([string]$toolArgs.interval) }
+                   if ($toolArgs.duration) { [void]$cli.Add('--duration'); [void]$cli.Add([string]$toolArgs.duration) }
+                   if ($toolArgs.trigger) { [void]$cli.Add('--trigger'); [void]$cli.Add([string]$toolArgs.trigger) }
+                   if ($toolArgs.preTrigger) { [void]$cli.Add('--pre-trigger'); [void]$cli.Add([string]$toolArgs.preTrigger) }
+                   if ($toolArgs.postTrigger) { [void]$cli.Add('--post-trigger'); [void]$cli.Add([string]$toolArgs.postTrigger) } }
         'snapshot' { foreach ($n in @($toolArgs.names)) { if ($n) { [void]$cli.Add([string]$n) } }
                      if ($toolArgs.file) { [void]$cli.Add('--file'); [void]$cli.Add([string]$toolArgs.file) } }
         'write' { if (-not $effectiveName -or $null -eq $toolArgs.value) { return (New-NativeFail 'validation_error' 'write needs name and value.') }

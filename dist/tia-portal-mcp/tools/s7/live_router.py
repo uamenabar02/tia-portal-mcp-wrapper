@@ -27,8 +27,11 @@ stdout that the MCP server copies into the project action journal.
 """
 
 import argparse
+import collections
+import csv
 import json
 import os
+import re
 import socket
 import ssl
 import struct
@@ -242,8 +245,9 @@ def _ua_value(node, kind, value):
     return ua.Variant(value, vtype)
 
 
-def ua_read(client, cfg_s7, names):
-    index = _ua_index(client)
+def ua_read(client, cfg_s7, names, index=None):
+    if index is None:
+        index = _ua_index(client)
     vals = {}
     missing = []
     for n in names:
@@ -346,10 +350,13 @@ def web_login(cfg_web, opener):
     return token
 
 
-def web_read(cfg_web, cfg_s7, names):
+def web_read(cfg_web, cfg_s7, names, token=None, opener=None):
+    """One read pass. With token/opener the caller owns the session (no logout);
+    without them a login/logout pair is run per call (record keeps one session)."""
     methods = cfg_web.get('methods', {})
-    opener = _web_opener(cfg_web)
-    token = web_login(cfg_web, opener)
+    own_session = token is None
+    opener = opener or _web_opener(cfg_web)
+    token = token or web_login(cfg_web, opener)
     try:
         out = {}
         missing = []
@@ -363,10 +370,11 @@ def web_read(cfg_web, cfg_s7, names):
             out[key] = (res.get('result') or {}).get('value')
         return out, missing
     finally:
-        try:
-            web_rpc(cfg_web, methods.get('logout', 'Api.Logout'), {}, token=token, opener=opener)
-        except Exception:
-            pass
+        if own_session:
+            try:
+                web_rpc(cfg_web, methods.get('logout', 'Api.Logout'), {}, token=token, opener=opener)
+            except Exception:
+                pass
 
 
 def web_write(args, cfg_web, cfg_s7, key, value):
@@ -552,6 +560,255 @@ def pick_channel(cfg, cfg_s7, wanted='', fast=False):
     return avail[0], report, None
 
 
+# ---------------------------------------------------------------- record ----
+
+TRIGGER_RE = re.compile(r'^\s*(.+?)\s*(>=|<=|==|!=|>|<)\s*(.+?)\s*$')
+
+
+def parse_trigger(expr):
+    """Parse a trigger expression 'Name OP value' without eval.
+
+    OP is one of >= <= == != > <; value is a number or true/false.
+    Returns (name, op, target) with target as float or bool.
+    """
+    m = TRIGGER_RE.match(expr or '')
+    if not m:
+        raise SystemExit('cannot parse trigger ' + repr(expr) +
+                         '; expected "Name OP value" with OP in >= <= == != > < '
+                         'and value a number or true/false')
+    name, op, raw = m.group(1).strip(), m.group(2), m.group(3).strip()
+    low = raw.lower()
+    if low in ('true', 'false'):
+        return name, op, low == 'true'
+    try:
+        return name, op, float(raw)
+    except ValueError:
+        raise SystemExit(f'trigger value {raw!r} is neither a number nor true/false')
+
+
+def _cmp_num(value):
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def trigger_hit(cond, vals):
+    """cond = (key, op, target). Numeric comparison; bools map to 1.0/0.0."""
+    key, op, target = cond
+    value = vals.get(key)
+    if value is None:
+        return False
+    a, b = _cmp_num(value), _cmp_num(target)
+    if a is None or b is None:
+        return False
+    if op == '>':
+        return a > b
+    if op == '<':
+        return a < b
+    if op == '>=':
+        return a >= b
+    if op == '<=':
+        return a <= b
+    if op == '==':
+        return a == b
+    return a != b
+
+
+def _csv_val(value):
+    if value is None:
+        return ''
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return repr(value)
+    return str(value)
+
+
+def cmd_record(args, cfg, cfg_s7, chosen):
+    """Channel-agnostic file recording: poll the chosen channel, append rows.
+
+    Read-only - no write policy is involved. Two modes:
+      full   (default)           every sample is streamed to the CSV; a trigger
+                                 only marks the firing sample (trig=1) and ends
+                                 the recording --post-trigger seconds later.
+      window (--pre-trigger N > 0)  the last N samples live in a RAM ring buffer
+                                 and are written to the CSV only when the trigger
+                                 fires (ring + firing sample, then --post-trigger
+                                 seconds of streaming). If the trigger never
+                                 fires, the file keeps header rows only.
+    Every recording is bounded by --duration (the MCP wrapper waits for the
+    process to exit, so an unbounded recording would hang the tool call).
+    Timestamps are host-side and sampling is polling, not cycle-synchronous.
+    """
+    out = Path(args.out) if args.out else HERE / 's7_recording.csv'
+    interval = max(0.01, float(args.interval))
+    cond = None
+    if args.trigger:
+        name, op, target = parse_trigger(args.trigger)
+        cond = (s7_debug.resolve_name(cfg_s7, name), op, target)
+    duration = args.duration
+    if cond is not None and duration is None:
+        raise SystemExit('a trigger needs --duration as the upper bound '
+                         '(the MCP wrapper waits for the process to exit)')
+    if duration is None:
+        duration = 10.0
+    post = max(0.0, float(args.post_trigger))
+    pre = max(0, int(args.pre_trigger))
+    window = cond is not None and pre > 0
+
+    channel = chosen['channel']
+    requested = list(getattr(args, 'names', None) or [])
+    names = [s7_debug.resolve_name(cfg_s7, n) for n in requested] if requested \
+        else list(cfg_s7['variables'].keys())
+
+    # one persistent session per channel; read_fn() returns one sample dict
+    if channel == 's7comm':
+        client, used = s7_connect(cfg_s7, cfg_s7.get('plc_ip'))
+        read_fn = lambda: s7_read(client, cfg_s7, names)  # noqa: E731
+        meta = {'ip': used}
+        close_fn = lambda: client.disconnect()  # noqa: E731
+    elif channel == 'opcua':
+        client, url = _ua_client(cfg.get('opcua', {}))
+        index = _ua_index(client)  # address space indexed once, not per sample
+
+        def read_fn():
+            vals, _missing = ua_read(client, cfg_s7, names, index=index)
+            return vals
+
+        meta = {'endpoint': url}
+        close_fn = lambda: client.disconnect()  # noqa: E731
+    else:
+        web = cfg.get('webapi', {})
+        opener = _web_opener(web)
+        token = web_login(web, opener)  # one login for the whole recording
+
+        def read_fn():
+            vals, _missing = web_read(web, cfg_s7, names, token=token, opener=opener)
+            return vals
+
+        def close_fn():
+            try:
+                web_rpc(web, web.get('methods', {}).get('logout', 'Api.Logout'), {},
+                        token=token, opener=opener)
+            except Exception:
+                pass
+
+        meta = {'endpoint': web.get('base_url', '')}
+
+    t0 = time.monotonic()
+    wall0 = time.strftime('%Y-%m-%dT%H:%M:%S')
+    deadline = t0 + duration
+    ring = collections.deque(maxlen=pre)
+    rows = 0
+    gaps = 0
+    fired_at = None
+    error = ''
+    last_done = None
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fh = out.open('w', newline='', encoding='utf-8')
+    try:
+        writer = csv.writer(fh)
+        trig_col = cond is not None
+        fh.write('# live_router record\n')
+        fh.write('# ' + '; '.join([
+            f'started={wall0}', f'channel={channel}',
+            f'endpoint={meta.get("ip") or meta.get("endpoint", "")}',
+            f'interval_s={interval}', f'duration_s={duration}',
+            f'mode={"window" if window else "full"}',
+            f'pre_trigger={pre if window else 0}',
+            f'post_trigger_s={post}', f'trigger={args.trigger or ""}']) + '\n')
+        writer.writerow(['t_ms', 't_iso'] + (['trig'] if trig_col else []) + names)
+        fh.flush()
+
+        def emit(t_ms, vals, trig):
+            wall = time.time()
+            row = [t_ms, time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(wall))
+                   + '.%03d' % int((wall % 1) * 1000)]
+            if trig_col:
+                row.append('1' if trig else '0')
+            row.extend(_csv_val(vals.get(n)) for n in names)
+            writer.writerow(row)
+
+        while True:
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            if last_done is not None:
+                elapsed = now - last_done
+                if elapsed > interval * 2.5:
+                    gaps += 1
+                if elapsed < interval:
+                    time.sleep(interval - elapsed)
+                    now = time.monotonic()
+            try:
+                vals = read_fn()
+            except Exception as exc:
+                error = str(exc)[:200]
+                break
+            t_ms = int(round((now - t0) * 1000))
+            if window and fired_at is None:
+                ring.append((t_ms, vals))
+                if trigger_hit(cond, vals):
+                    fired_at = t_ms
+                    for r_ms, r_vals in ring:
+                        emit(r_ms, r_vals, False)
+                    emit(t_ms, vals, True)
+                    rows += len(ring) + 1
+                    ring.clear()
+                    window = False
+                    deadline = min(deadline, time.monotonic() + post)
+            else:
+                hit = cond is not None and trigger_hit(cond, vals)
+                emit(t_ms, vals, hit)
+                rows += 1
+                if hit and fired_at is None:
+                    fired_at = t_ms
+                    deadline = min(deadline, time.monotonic() + post)
+            last_done = time.monotonic()
+            if rows % 50 == 0:
+                fh.flush()
+    finally:
+        fh.close()
+        try:
+            close_fn()
+        except Exception:
+            pass
+
+    elapsed_s = max(1e-9, time.monotonic() - t0)
+    summary = {
+        'file': str(out), 'channel': channel,
+        'endpoint': meta.get('ip') or meta.get('endpoint', ''),
+        'started': wall0, 'elapsed_s': round(elapsed_s, 2),
+        'interval_s': interval, 'samples': rows,
+        'rate_hz': round(rows / elapsed_s, 1), 'gaps': gaps,
+        'mode': 'window' if (cond is not None and pre > 0) else 'full',
+        'trigger': args.trigger or '', 'trigger_fired': fired_at is not None,
+        'trigger_at_s': round(fired_at / 1000.0, 2) if fired_at is not None else None,
+        'variables': names,
+    }
+    if error:
+        summary['error'] = error
+    if cond is not None and fired_at is None:
+        summary['note'] = ('trigger never fired; window-mode file keeps no rows'
+                           if pre > 0 else 'trigger never fired; full recording kept')
+    if args.json:
+        print(json.dumps(summary))
+    else:
+        print(f'recorded {rows} samples over {elapsed_s:.1f}s '
+              f'({summary["rate_hz"]} Hz, {gaps} gap(s)) via {channel} -> {out}')
+        if cond is not None:
+            print(f'trigger {args.trigger!r}: '
+                  + (f'fired at t+{summary["trigger_at_s"]}s' if fired_at is not None
+                     else 'never fired'))
+        if error:
+            print(f'error: {error}')
+    return summary
+
+
 # ------------------------------------------------------------------- main ----
 
 
@@ -594,6 +851,24 @@ def main():
     p.add_argument('--count', type=int, default=10)
     p.add_argument('--delta', action='store_true')
     p.add_argument('--baseline', default='')
+    p.add_argument('names', nargs='*')
+
+    p = sub.add_parser('record')
+    add_common(p)
+    p.add_argument('--interval', type=float, default=0.1,
+                   help='sampling interval in seconds (default 0.1 = 10 Hz)')
+    p.add_argument('--duration', type=float, default=None,
+                   help='maximum recording length in seconds (required with --trigger)')
+    p.add_argument('--trigger', default='',
+                   help='mark/stop condition "Name OP value", OP in >= <= == != > <, '
+                        'value a number or true/false (e.g. "RawSetpoint>500")')
+    p.add_argument('--pre-trigger', type=int, default=0,
+                   help='window mode: keep the last N samples in RAM and write them '
+                        'to the CSV only when the trigger fires')
+    p.add_argument('--post-trigger', type=float, default=2.0,
+                   help='seconds to keep recording after the trigger fires (default 2)')
+    p.add_argument('--out', default='',
+                   help='CSV output file (default s7_recording.csv next to the router)')
     p.add_argument('names', nargs='*')
 
     p = sub.add_parser('snapshot')
@@ -650,6 +925,11 @@ def main():
         wanted = args.channel or 'no channel'
         raise SystemExit(f'No live channel available ({wanted}). '
                          'Run operation=probe for the per-channel reason and fix.')
+
+    if args.command == 'record':
+        # record manages its own per-channel session and names resolution
+        cmd_record(args, cfg, cfg_s7, chosen)
+        return
 
     channel = chosen['channel']
     # no names given = every variable in s7_config.json (same contract as s7_debug read)
