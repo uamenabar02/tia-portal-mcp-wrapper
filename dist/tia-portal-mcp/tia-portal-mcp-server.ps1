@@ -63,7 +63,7 @@ $script:readOnly = ($AccessMode -eq 'read-only')
 $script:trace = [bool]$Trace
 $script:autoApproveOpenness = (-not $NoAutoApproveOpenness)
 $script:uiaApprover = [bool]$UiaApprover
-$script:serverVersion = '1.2.2'
+$script:serverVersion = '1.3.0'
 # ---- Diagnostics log ----
 # Never writes to stdout: stdout carries JSON-RPC only.
 if ([string]::IsNullOrWhiteSpace($LogDir)) { $LogDir = Join-Path $env:LOCALAPPDATA 'TiaPortalMcp\logs' }
@@ -1975,23 +1975,29 @@ Register-Tool 'tia_portal_s7_debug' 'Read or write live PLC variables over S7com
 # open, instead of only S7comm. The plant setting "Permit access with PUT/GET"
 # is off by default, and many plants keep it off on purpose, so the router probes
 # s7comm (TCP 102) -> OPC UA (TCP 4840) -> Web server Web API (HTTPS /api/jsonrpc)
-# in preference order, reports why each unavailable channel is unavailable with the
-# concrete fix, and then runs read/watch/snapshot/write/restore over the first
-# channel that answers. operation=probe is the entry point on a new machine.
+# -> PLCSIM Advanced Simulation Runtime API in preference order, reports why each
+# unavailable channel is unavailable with the concrete fix, and then runs
+# read/watch/snapshot/write/restore over the first channel that answers.
+# operation=probe is the entry point on a new machine.
+#
+# plcsim is simulator-only: it reads the simulated PLC's tag memory through the
+# PLCSIM Advanced API (plcsim_bridge.ps1), so it survives PUT/GET disabled,
+# TLS-only web server, no OPC UA license and a dead web server - but a real CPU
+# has no Simulation Runtime, so it never bypasses plant protection.
 #
 # The write contract is identical to tia_portal_s7_debug: dryRun defaults to true,
 # a real write needs dryRun=false plus a reason plus the variable name in allow_write
 # of s7_config.json, safety-related names additionally need allowSafety=true, and
 # every applied write is journalled (WRITE lines -> project action journal) and can
 # be undone with operation=restore.
-Register-Tool 'tia_portal_live_router' 'Read or write live PLC variables through whichever live channel is reachable. Channels in preference order: s7comm (TCP 102, bundled snap7 client, needs CPU "Permit access with PUT/GET" + EnableLegacyCommunication), opcua (OPC UA server of the CPU, TCP 4840, independent of PUT/GET; optional dependency python -m pip install asyncua), webapi (CPU web server Web API, HTTPS POST /api/jsonrpc, JSON-RPC 2.0; needs a web-server user and a watch table assigned to the web server - tia_portal_watch_table_web_enable). operation=probe lists every channel with its reachability, the reason and the fix. read/watch/record/snapshot write restore then use the first available channel unless channel pins one. operation=record is a READ-ONLY file logger: it polls the chosen channel at interval seconds and appends timestamped rows to a CSV (out). trigger=Name OP value (OP in >= <= == != > <, value a number or true/false, e.g. RawSetpoint>500 or Enable==true) marks the firing sample (trig=1) and ends the recording postTrigger seconds later; duration bounds every recording (the wrapper waits for the process). preTrigger>0 switches to window mode: the last N samples live in a RAM ring buffer and are written only when the trigger fires. Timestamps are host-side; sampling is polling, not cycle-synchronous. Endpoints live in tools\s7\live_channels.json (no credentials in it: user/password come from S7_OPCUA_* / S7_WEBAPI_* environment variables). WRITE POLICY is the same as tia_portal_s7_debug. On a plant CPU where S7comm is closed, the Web API remains usable even with PUT/GET disabled because it is a configured, authorised channel.' @{
+Register-Tool 'tia_portal_live_router' 'Read or write live PLC variables through whichever live channel is reachable. Channels in preference order: s7comm (TCP 102, bundled snap7 client, needs CPU "Permit access with PUT/GET" + EnableLegacyCommunication), opcua (OPC UA server of the CPU, TCP 4840, independent of PUT/GET; optional dependency python -m pip install asyncua), webapi (CPU web server Web API, HTTPS POST /api/jsonrpc, JSON-RPC 2.0; needs a web-server user and a watch table assigned to the web server - tia_portal_watch_table_web_enable), plcsim (PLCSIM Advanced Simulation Runtime API through plcsim_bridge.ps1; SIMULATOR-ONLY: it reads the simulated PLC tag memory directly, so it keeps working with PUT/GET disabled, TLS-only, no OPC UA license and no web server, but a real CPU has no Simulation Runtime - there use OPC UA, the Web API or the TIA online watch table). operation=probe lists every channel with its reachability, the reason and the fix. read/watch/record/snapshot write restore then use the first available channel unless channel pins one. operation=record is a READ-ONLY file logger: it polls the chosen channel at interval seconds and appends timestamped rows to a CSV (out). trigger=Name OP value (OP in >= <= == != > <, value a number or true/false, e.g. RawSetpoint>500 or Enable==true) marks the firing sample (trig=1) and ends the recording postTrigger seconds later; duration bounds every recording (the wrapper waits for the process). preTrigger>0 switches to window mode: the last N samples live in a RAM ring buffer and are written only when the trigger fires. Timestamps are host-side; sampling is polling, not cycle-synchronous. Endpoints live in tools\s7\live_channels.json (no credentials in it: user/password come from S7_OPCUA_* / S7_WEBAPI_* environment variables). WRITE POLICY is the same as tia_portal_s7_debug. On a plant CPU where S7comm is closed, the Web API remains usable even with PUT/GET disabled because it is a configured, authorised channel.' @{
     type = 'object'
     properties = @{
         operation = @{ type = 'string'; enum = @('probe','channels','read','watch','record','snapshot','write','restore','diag'); description = 'probe/channels = channel availability; the rest run over the best channel.' }
         names = @{ type = 'array'; items = @{ type = 'string' }; description = 'Variables to read/watch/snapshot (e.g. ["DB_AdvancedInput.Enable","DB_AdvancedInput.RawSetpoint"]). Omit = all variables in s7_config.json.' }
         name = @{ type = 'string'; description = 'Variable name for write.' }
         value = @{ type = 'string'; description = 'New value for write.' }
-        channel = @{ type = 'string'; enum = @('s7comm','opcua','webapi'); description = 'Pin one channel instead of using the first available.' }
+        channel = @{ type = 'string'; enum = @('s7comm','opcua','webapi','plcsim'); description = 'Pin one channel instead of using the first available. plcsim is simulator-only (PLCSIM Advanced instance).' }
         structured = @{ type = 'boolean'; description = 'Machine-readable JSON output instead of text.' }
         dryRun = @{ type = 'boolean'; description = 'write: preview old/proposed values without writing (default true).' }
         reason = @{ type = 'string'; description = 'Required for real writes (dryRun=false); stored in the audit journal.' }

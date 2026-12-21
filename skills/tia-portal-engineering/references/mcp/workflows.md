@@ -251,15 +251,18 @@ restricted too. One live API covers all of them:
       probe | channels | read | watch | record | snapshot | write | restore | diag
 
 **Always start with `probe`.** It reports every channel in preference order
-(s7comm -> opcua -> webapi), whether it answers now, why it does not, and the
+(s7comm -> opcua -> webapi -> plcsim), whether it answers now, why it does not, and the
 concrete fix. `read/watch/snapshot/write/restore` then run over the first
-channel that answers unless `channel` pins one.
+channel that answers unless `channel` pins one. The probe performs a real DB
+read on s7comm, so a TCP-open port with PUT/GET disabled is reported DOWN
+(incident #71), never as a false green.
 
 | Channel | Endpoint | Survives PUT/GET off? | Needs | Speed |
 |---|---|---|---|---|
 | s7comm | TCP 102 | **no** | PUT/GET enabled, `EnableLegacyCommunication=True`, standard-layout DBs, PLCSIM TCP/IP Single Adapter (Softbus serves no TCP client) | ms |
 | opcua | TCP 4840 | **yes** | OPC UA server activated in the CPU properties; `python -m pip install asyncua` (optional dependency) | ms |
 | webapi | HTTPS `/api/jsonrpc` | **yes** | web server activated in the CPU properties, a web-server user, and a watch table assigned to the web server | 100s of ms |
+| plcsim | PLCSIM Advanced API | **yes** (no network at all) | a running PLCSIM Advanced instance; **simulator-only** - reads the simulated CPU's tag memory through the Simulation Runtime API | ms |
 | TIA online watch table | TCP 102 (PG) | separate mechanism (Secure PG/PC + access level + Anonymous user rights) | a human in front of TIA; the MCP cannot read GUI monitor columns | slowest |
 
 Docs basis: *Functional description of S7-1200 CPUs* -> "Restriction of
@@ -268,6 +271,30 @@ communication services" (page 64) for what PUT/GET-off really blocks,
 for the Web API URL, and the *TIA Portal Openness* manual -> "Assigning watch &
 force tables for web server and PLC display" (page 252) for the
 `WatchAndForceTableAccessManager` service used to enable it.
+
+### Locked-down CPU: what remains (decision tree)
+
+The CPU can be as restrictive as a hardened plant CPU: PUT/GET off, no legacy
+PG communication, OPC UA unlicensed or off, web server dead or no user. Then:
+
+1. `probe` shows the per-channel reason. PUT/GET-off appears as
+   `S7ProtocolError (class=0x81, code=0x04)` - the port is open, the data read
+   is rejected. Do not read a TCP-open port as "available".
+2. Real CPU: OPC UA if licensed and activated; Web API if the web server
+   answers and a web-server user exists; otherwise the TIA online watch table
+   (a human monitors - the MCP cannot read GUI monitor columns).
+3. Simulator (PLCSIM Advanced): the `plcsim` channel survives - it talks to the
+   simulation runtime, not the CPU's network stack, so the CPU protection
+   settings do not apply. That is a property of the simulator, NOT a way around
+   a real CPU's protection.
+4. Never weaken the CPU protection just to get live values. PUT/GET is a
+   security trade-off and only the plant owner can approve enabling it.
+
+Verified on PLCSIM with the demo project downloaded with
+`ProtectionEnablePutGetCommunication=False` and
+`EnableLegacyCommunication=False`: s7comm/opcua/webapi all DOWN (web server:
+TLS reset on 443, refused on 80), `plcsim` OK; read, watch, record (9 Hz, 0
+gaps), write 0.0 -> 42.5 and restore -> 0.0 all through the `plcsim` channel.
 
 ### The two engineering-time moves that make the fallback real
 
@@ -350,8 +377,10 @@ folder) starts a local OPC UA server and
 a local JSON-RPC Web API stub and exercises both transports through the router
 (probe, read, dryRun write, apply, read-back, policy refusal, snapshot,
 restore, unresolved variable, missing credentials, server-side rejection) plus
-the record modes (full, window+trigger, never-fires, invalid trigger).
-21/21 checks pass in stub mode; when `S7_PLC_IP` points at a reachable CPU the
-s7comm channel is exercised live as well (28/28). The test arms `allow_write`
-for the duration and restores it afterwards; every write is journalled with its
-reason.
+the record modes (full, window+trigger, never-fires, invalid trigger) and, when
+a PLCSIM Advanced instance is running, the `plcsim` channel (read, snapshot,
+dryRun write, apply, restore, record). All checks pass: 22 in stub mode, 27 with
+a PLCSIM instance. The live s7comm block runs only when the CPU actually serves
+DB reads - a PUT/GET-disabled CPU is reported as skipped, not failed. The test
+arms `allow_write` for the duration and restores it afterwards; every write is
+journalled with its reason.

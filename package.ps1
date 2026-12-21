@@ -1,6 +1,6 @@
-# Rebuilds the portable 1.2.1 package from the repo and verifies it end to end.
+# Rebuilds the portable package from the repo and verifies it end to end.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File package.ps1
+#   powershell -NoProfile -ExecutionPolicy RemoteSigned -File package.ps1
 #
 # Steps: sync the tracked sources into dist\, rebuild the zip, extract to a
 # temporary folder, run verify.ps1 against the EXTRACTED server, and report.
@@ -8,7 +8,7 @@
 # regenerate it (also after the environment wipes untracked files).
 [CmdletBinding()]
 param(
-    [string]$Version = '1.2.1',
+    [string]$Version = '1.3.0',
     [switch]$SkipVerify
 )
 
@@ -82,7 +82,7 @@ try {
     $extractedServer = Join-Path $tmp 'tia-portal-mcp-server.ps1'
     if (-not (Test-Path -LiteralPath $verify)) { Fail 'zip is missing verify.ps1' }
     Write-Host '=== verifying extracted package ==='
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $verify -ServerPath $extractedServer -LogDir (Join-Path $tmp 'verify-logs') 2>&1 | ForEach-Object { Write-Host ("  " + $_) }
+    & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $verify -ServerPath $extractedServer -LogDir (Join-Path $tmp 'verify-logs') 2>&1 | ForEach-Object { Write-Host ("  " + $_) }
     if ($LASTEXITCODE -ne 0) { Fail "verify.ps1 failed with exit code $LASTEXITCODE" }
     Ok 'extract -> verify round trip'
 } finally {

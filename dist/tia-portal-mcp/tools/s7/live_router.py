@@ -14,6 +14,12 @@ them (S7comm on TCP 102) is available by default:
              2.0). Needs a web-server user and a watch table assigned to the
              web server (tia_portal_watch_table_web_enable, Openness
              WatchAndForceTableAccessManager). Stdlib only, no dependency.
+    plcsim   PLCSIM Advanced Simulation Runtime API (.NET assembly driven
+             through plcsim_bridge.ps1). Simulator-only: it reads the
+             simulated PLC's tag memory directly, so it survives PUT/GET
+             disabled + TLS-only + no OPC UA + dead web server. A real CPU
+             has no Simulation Runtime; there the remaining paths are the
+             other three channels or the TIA online watch table.
 
 `probe` reports, in preference order, which channel can be used right now and
 what exactly blocks the others, so an operator knows which lever to turn
@@ -31,12 +37,14 @@ import collections
 import csv
 import json
 import os
+import queue
 import re
 import socket
 import ssl
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -52,9 +60,20 @@ CONFIG_PATH = HERE / 'live_channels.json'
 RESTORE_PATH = HERE / 's7_restore.json'
 
 DEFAULT_CONFIG = {
-    'preference_order': ['s7comm', 'opcua', 'webapi'],
+    'preference_order': ['s7comm', 'opcua', 'webapi', 'plcsim'],
     # S7comm: nothing to configure beyond s7_config.json (ip/rack/slot).
     's7comm': {'enabled': True},
+    # PLCSIM Advanced Simulation Runtime API (simulator-only channel).
+    # Empty instance = first instance registered in the Runtime Manager.
+    # api_version defaults to 4.0: the V8.0 API assembly returned
+    # InvalidErrorCode against the V8 Runtime Manager on this machine, while
+    # the V8 manager is documented to be compatible with older API versions
+    # and API 4.0 attaches and reads the tag list fine (see incidents.md).
+    'plcsim': {
+        'enabled': True,
+        'instance': '',
+        'api_version': '4.0',
+    },
     # OPC UA: endpoint of the CPU. Override the IP per machine.
     'opcua': {
         'enabled': True,
@@ -421,6 +440,221 @@ def web_restore(args, cfg_web, cfg_s7, path):
     return doc.get('values') or {}
 
 
+# ----------------------------------------------------------------- plcsim ----
+# PLCSIM Advanced Simulation Runtime API (simulator-only channel). The API is a
+# .NET assembly, so plcsim_bridge.ps1 owns the session and this router talks
+# JSON lines to it over stdin/stdout. It works with PUT/GET disabled and
+# TLS-only because it reads the simulator's tag memory directly. A real CPU has
+# no Simulation Runtime, so this channel never bypasses a plant CPU's protection.
+
+
+class PlcsimBridge:
+    """One persistent plcsim_bridge.ps1 process (JSON lines over pipes)."""
+
+    def __init__(self, cfg_pl):
+        self.cfg = cfg_pl or {}
+        self.proc = None
+        self.ready = {}
+        self._lines = queue.Queue()
+        self._stderr = []
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _pump_out(self):
+        try:
+            for line in iter(self.proc.stdout.readline, ''):
+                self._lines.put(line)
+        except Exception:
+            pass
+        finally:
+            self._lines.put(None)
+
+    def _pump_err(self):
+        try:
+            for line in iter(self.proc.stderr.readline, ''):
+                self._stderr.append(line.strip())
+        except Exception:
+            pass
+
+    def _get_line(self, timeout):
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
+            self._stop()
+            raise RuntimeError('PLCSIM bridge timed out - is the PLCSIM Advanced instance responding?')
+        if line is None:
+            self._stop()
+            err = ' '.join(x for x in self._stderr if x).strip()
+            raise RuntimeError('PLCSIM bridge exited unexpectedly' + (': ' + err[:300] if err else ''))
+        return line.strip()
+
+    def start(self, timeout=25.0):
+        script = HERE / 'plcsim_bridge.ps1'
+        if not script.exists():
+            raise RuntimeError(f'PLCSIM bridge script not found at {script}')
+        cmd = ['powershell.exe', '-NoProfile', '-File', str(script)]
+        if self.cfg.get('instance'):
+            cmd += ['-Instance', str(self.cfg['instance'])]
+        if self.cfg.get('api_version'):
+            cmd += ['-ApiVersion', str(self.cfg['api_version'])]
+        if self.cfg.get('api_root'):
+            cmd += ['-ApiRoot', str(self.cfg['api_root'])]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True, encoding='utf-8',
+                                     bufsize=1)
+        threading.Thread(target=self._pump_out, daemon=True).start()
+        threading.Thread(target=self._pump_err, daemon=True).start()
+        line = self._get_line(timeout)
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            self._stop()
+            raise RuntimeError(f'PLCSIM bridge returned unexpected output: {line[:200]}')
+        if not doc.get('ok'):
+            self._stop()
+            raise RuntimeError(doc.get('error') or 'PLCSIM bridge failed to start')
+        self.ready = doc
+        return doc
+
+    def request(self, payload, timeout=15.0):
+        if not self.proc or self.proc.poll() is not None:
+            raise RuntimeError('PLCSIM bridge is not running')
+        try:
+            self.proc.stdin.write(json.dumps(payload) + '\n')
+            self.proc.stdin.flush()
+        except Exception as exc:
+            raise RuntimeError(f'PLCSIM bridge write failed: {exc}') from exc
+        doc = json.loads(self._get_line(timeout))
+        if not doc.get('ok'):
+            raise RuntimeError(doc.get('error') or 'PLCSIM bridge error')
+        return doc
+
+    def read(self, names, timeout=15.0):
+        doc = self.request({'op': 'read', 'tags': list(names)}, timeout=timeout)
+        return doc.get('values') or {}, doc.get('missing') or []
+
+    def read_one(self, name):
+        vals, _missing = self.read([name])
+        if name not in vals:
+            raise RuntimeError(f'tag {name} is not readable through the PLCSIM API')
+        return vals[name]
+
+    def write(self, name, kind, value, timeout=15.0):
+        self.request({'op': 'write', 'tag': name, 'type': kind, 'value': value},
+                     timeout=timeout)
+
+    def state(self):
+        return self.request({'op': 'state'})
+
+    def refresh(self):
+        return self.request({'op': 'refresh'})
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.stdin.write(json.dumps({'op': 'quit'}) + '\n')
+                self.proc.stdin.flush()
+                self.proc.wait(timeout=3)
+            except Exception:
+                pass
+        self._stop()
+
+    def _stop(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+        try:
+            if self.proc and self.proc.stdin:
+                self.proc.stdin.close()
+        except Exception:
+            pass
+
+
+def _plcsim_py(value, kind):
+    kind = str(kind).lower()
+    if kind == 'bool':
+        return bool(value)
+    if kind in ('real', 'lreal'):
+        return float(value)
+    if kind in ('sint', 'int', 'dint', 'lint', 'usint', 'byte', 'word', 'uint',
+                'dword', 'udint', 'ulint'):
+        return int(value)
+    return value
+
+
+def plcsim_read(bridge, cfg_s7, names):
+    vals, missing = bridge.read(names)
+    out = {}
+    for key, value in vals.items():
+        spec = cfg_s7['variables'].get(key)
+        out[key] = _plcsim_py(value, spec['type']) if spec else value
+    return out, missing
+
+
+def plcsim_write(args, bridge, cfg_s7, key, value):
+    reason = getattr(args, 'reason', '') or ''
+    kind = str(cfg_s7['variables'][key]['type']).lower()
+    before = _plcsim_py(bridge.read_one(key), kind)
+    if getattr(args, 'dry_run', False):
+        print(f'WRITE {key} dryRun=True old={before} proposed={value} reason={reason!r}')
+        return
+    s7_debug.check_write_allowed(cfg_s7, key, reason, bool(getattr(args, 'allow_safety', False)))
+    bridge.write(key, kind, value)
+    after = _plcsim_py(bridge.read_one(key), kind)
+    print(f'WRITE {key} dryRun=False old={before} new={after} reason={reason!r}')
+
+
+def plcsim_restore(args, bridge, cfg_s7, path):
+    doc = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    vals = doc.get('values') or {}
+    dry = bool(getattr(args, 'dry_run', False))
+    reason = getattr(args, 'reason', '') or ''
+    for key, value in vals.items():
+        if key not in cfg_s7['variables']:
+            continue
+        kind = str(cfg_s7['variables'][key]['type']).lower()
+        before = _plcsim_py(bridge.read_one(key), kind)
+        if dry:
+            print(f'WRITE {key} dryRun=True old={before} proposed={value} '
+                  f'reason={reason!r} restore=True')
+            continue
+        bridge.write(key, kind, value)
+        after = _plcsim_py(bridge.read_one(key), kind)
+        print(f'WRITE {key} dryRun=False old={before} new={after} '
+              f'reason={reason!r} restore=True')
+    return vals
+
+
+def plcsim_probe(cfg):
+    pl = cfg.get('plcsim', {})
+    out = {
+        'channel': 'plcsim',
+        'endpoint': (f"PLCSIM Advanced instance {pl.get('instance') or '(first running)'} / "
+                     f"Simulation Runtime API {pl.get('api_version', '4.0')}"),
+        'available': False, 'detail': '', 'fix': '',
+    }
+    try:
+        with PlcsimBridge(pl) as bridge:
+            st = bridge.state()
+            out['available'] = True
+            out['detail'] = (f"attached to instance {st.get('instance')} (state {st.get('state')}, "
+                             f"controller {st.get('controller')}), {st.get('tags')} tags via "
+                             f"Simulation Runtime API {st.get('api_version')}")
+    except Exception as exc:
+        out['detail'] = str(exc)[:300]
+        out['fix'] = ('PLCSIM Advanced only: start the instance (virtual Ethernet adapter mode) or '
+                      'pin plcsim.instance in live_channels.json. A real CPU has no Simulation '
+                      'Runtime - there use OPC UA, the Web API, or the TIA online watch table.')
+    return out
+
+
 # ----------------------------------------------------------------- probe ----
 
 
@@ -458,7 +692,8 @@ def probe_channels(cfg, cfg_s7, fast=False):
     """Availability of every channel, in preference order."""
     report = []
     order = [c for c in cfg.get('preference_order', []) if cfg.get(c, {}).get('enabled', True)]
-    order += [c for c in ('s7comm', 'opcua', 'webapi') if c not in order and cfg.get(c, {}).get('enabled', True)]
+    order += [c for c in ('s7comm', 'opcua', 'webapi', 'plcsim')
+              if c not in order and cfg.get(c, {}).get('enabled', True)]
     for channel in order:
         entry = {'channel': channel, 'available': False, 'detail': '', 'fix': ''}
         try:
@@ -478,8 +713,21 @@ def probe_channels(cfg, cfg_s7, fast=False):
                     client, used = s7_debug.connect(cfg_s7)
                     try:
                         state = client.get_cpu_state()
+                        # The SZL CPU-state query is answered even when PUT/GET is
+                        # disabled (that is how a locked plant CPU still greets you),
+                        # so probe with a real DB read to avoid a false green.
+                        dbs = list((cfg_s7.get('db_numbers') or {}).values())
+                        if dbs:
+                            client.db_read(int(dbs[0]), 0, 1)
                         entry['available'] = True
-                        entry['detail'] = f'connected {used}:102, CPU state {state}'
+                        entry['detail'] = f'connected {used}:102, CPU state {state}, DB read OK'
+                    except Exception as exc:
+                        entry['detail'] = (f'connected {used}:102 but data reads are rejected: {exc}. '
+                                           f'This is PUT/GET disabled on the CPU '
+                                           f'(Protection > Permit access with PUT/GET communication)')
+                        entry['fix'] = ('Enable "Permit access with PUT/GET communication from remote partners" '
+                                        '(CPU properties > Protection) and download - security trade-off, '
+                                        'trusted networks only')
                     finally:
                         client.disconnect()
             elif channel == 'opcua':
@@ -529,6 +777,8 @@ def probe_channels(cfg, cfg_s7, fast=False):
                                     token=token, opener=opener)
                         except Exception:
                             pass
+            elif channel == 'plcsim':
+                entry.update(plcsim_probe(cfg))
             else:
                 entry['detail'] = f'unknown channel {channel}'
         except Exception as exc:
@@ -680,6 +930,12 @@ def cmd_record(args, cfg, cfg_s7, chosen):
 
         meta = {'endpoint': url}
         close_fn = lambda: client.disconnect()  # noqa: E731
+    elif channel == 'plcsim':
+        bridge = PlcsimBridge(cfg.get('plcsim', {}))
+        bridge.start()
+        read_fn = lambda: plcsim_read(bridge, cfg_s7, names)[0]  # noqa: E731
+        meta = {'endpoint': f"PLCSIM instance {bridge.ready.get('instance', '')}"}
+        close_fn = bridge.close
     else:
         web = cfg.get('webapi', {})
         opener = _web_opener(web)
@@ -821,7 +1077,7 @@ def main():
     # which makes the subparser defaults win, so both sets are kept (g_ prefix)
     # and merged below.
     ap.add_argument('--json', action='store_true', dest='g_json', help='machine-readable JSON')
-    ap.add_argument('--channel', default='', dest='g_channel', help='force s7comm|opcua|webapi')
+    ap.add_argument('--channel', default='', dest='g_channel', help='force s7comm|opcua|webapi|plcsim')
     ap.add_argument('--dry-run', action='store_true', dest='g_dry_run')
     ap.add_argument('--reason', default='', dest='g_reason')
     ap.add_argument('--allow-safety', action='store_true', dest='g_allow_safety')
@@ -830,7 +1086,7 @@ def main():
 
     def add_common(sp):
         sp.add_argument('--json', action='store_true', help='machine-readable JSON')
-        sp.add_argument('--channel', default='', help='force s7comm|opcua|webapi')
+        sp.add_argument('--channel', default='', help='force s7comm|opcua|webapi|plcsim')
         sp.add_argument('--dry-run', action='store_true')
         sp.add_argument('--reason', default='')
         sp.add_argument('--allow-safety', action='store_true')
@@ -911,8 +1167,10 @@ def main():
                     print(f'       fix: {r["fix"]}')
         return
 
-    # every other command needs a channel
-    chosen, report, pinned = pick_channel(cfg, cfg_s7, args.channel, fast=True)
+    # every other command needs a channel. No fast=True here: a TCP-open S7 port
+    # on a PUT/GET-disabled CPU is a false green (the DB read is what fails), so
+    # the real probe must run before falling through to the next channel.
+    chosen, report, pinned = pick_channel(cfg, cfg_s7, args.channel, fast=False)
     if chosen is None:
         if args.json:
             print(json.dumps({'channels': report}, indent=2))
@@ -936,6 +1194,8 @@ def main():
     requested = list(getattr(args, 'names', None) or [])
     names = [s7_debug.resolve_name(cfg_s7, n) for n in requested] if requested \
         else list(cfg_s7['variables'].keys())
+    if args.command == 'write':
+        args.name = s7_debug.resolve_name(cfg_s7, args.name)
 
     if channel == 's7comm':
         client, used = s7_connect(cfg_s7, cfg_s7.get('plc_ip'))
@@ -1046,6 +1306,33 @@ def main():
             print('unresolved: ' + ', '.join(missing), file=sys.stderr)
         return
 
+    if channel == 'plcsim':
+        with PlcsimBridge(cfg.get('plcsim', {})) as bridge:
+            if args.command == 'read':
+                vals, missing = plcsim_read(bridge, cfg_s7, names)
+                print(json.dumps(vals) if args.json else json.dumps(vals, indent=2))
+                if missing:
+                    print('unresolved (not in the PLCSIM tag list, or not a primitive): '
+                          + ', '.join(missing), file=sys.stderr)
+            elif args.command == 'write':
+                plcsim_write(args, bridge, cfg_s7, args.name, args.value)
+            elif args.command == 'restore':
+                vals = plcsim_restore(args, bridge, cfg_s7, Path(args.file))
+                print(f'restored {len(vals)} variable(s) from {args.file}')
+            elif args.command == 'watch':
+                for i in range(args.count):
+                    time.sleep(args.interval if i else 0)
+                    vals, _ = plcsim_read(bridge, cfg_s7, names)
+                    print(json.dumps(vals))
+            elif args.command == 'snapshot':
+                vals, missing = plcsim_read(bridge, cfg_s7, names)
+                _write_snapshot(Path(args.file), vals,
+                                f"plcsim:{bridge.ready.get('instance', '')}")
+                print(json.dumps({'file': str(args.file), 'values': vals}, indent=2))
+            elif args.command == 'diag':
+                print(json.dumps({'channel': 'plcsim', 'state': bridge.state()}, indent=2))
+        return
+
 
 def _load_base(path):
     p = Path(path) if path else HERE / 's7_snapshot.json'
@@ -1056,4 +1343,10 @@ def _load_base(path):
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as exc:
+        # No traceback on stderr: the MCP wrapper surfaces stderr as the failure
+        # message, so keep it to one actionable line.
+        print(f'error: {exc}', file=sys.stderr)
+        sys.exit(1)

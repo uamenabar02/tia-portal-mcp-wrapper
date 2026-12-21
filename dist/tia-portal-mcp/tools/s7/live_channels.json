@@ -3,7 +3,8 @@
   "preference_order": [
     "s7comm",
     "opcua",
-    "webapi"
+    "webapi",
+    "plcsim"
   ],
   "s7comm": {
     "enabled": true,
@@ -33,5 +34,12 @@
       "write": "Api.Write",
       "read_operating_mode": "Plc.ReadOperatingMode"
     }
+  },
+  "plcsim": {
+    "enabled": true,
+    "instance": "",
+    "api_version": "4.0",
+    "api_root": "",
+    "_note": "PLCSIM Advanced Simulation Runtime API - simulator-only channel. Empty instance = first instance registered in the Runtime Manager (pin e.g. PLC_1_WATCH_2 when several run). api_version 4.0 is deliberate: the installed 8.0 API assembly returned InvalidErrorCode against the V8 Runtime Manager, while the V8 manager is documented as compatible with older API versions and 4.0 attaches and lists the tag list. api_root empty = resolved from HKLM\\SOFTWARE\\WOW6432Node\\Siemens\\Shared Tools\\PLCSIMADV_SimRT (Path\\API). It reads the simulated PLC's tag memory directly, so it works with PUT/GET disabled, TLS-only, no OPC UA license and no web server. A real CPU has no Simulation Runtime: there the remaining paths are the other three channels or the TIA online watch table."
   }
 }

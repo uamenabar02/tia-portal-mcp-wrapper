@@ -12,6 +12,8 @@ Two transports can be verified without a PLC:
 
 When the configured s7comm target answers on TCP 102, the same route is
 exercised against the live PLC as well (probe + read + write dryRun + restore).
+When a PLCSIM Advanced instance is running, the plcsim channel is exercised
+against it (read + snapshot + write dryRun/apply + restore + record).
 
 Run:  python.exe selftest_live_router.py
 Exits 0 when every check passes, 1 otherwise. Nothing is written to the PLC
@@ -99,9 +101,16 @@ def live_target_ready():
         return ''
     try:
         with socket.create_connection((ip, 102), timeout=2.0):
-            return ip
+            pass
     except Exception:
         return ''
+    # PUT/GET disabled on the CPU still answers TCP and SZL, but rejects DB
+    # reads - probe with a real DB read so a locked CPU skips the live checks.
+    probe = run_router(['--channel', 's7comm', 'read', 'DB_AdvancedInput.Enable'],
+                       expect_ok=False)
+    if probe.returncode != 0:
+        return ''
+    return ip
 
 
 # --------------------------------------------------------------- opcua test --
@@ -356,6 +365,53 @@ def webapi_test():
 # -------------------------------------------------------------- live target --
 
 
+def plcsim_available():
+    p = run_router(['--json', 'probe'])
+    rep = read_json_line(p.stdout) or {}
+    pl = [c for c in rep.get('channels', []) if c.get('channel') == 'plcsim']
+    return bool(pl) and pl[0]['available']
+
+
+def plcsim_test():
+    if not plcsim_available():
+        check('plcsim live target', True, 'no PLCSIM Advanced instance - plcsim checks skipped')
+        return
+    p = run_router(['--json', '--channel', 'plcsim', 'read',
+                    'DB_AdvancedInput.Enable', 'DB_AdvancedInput.RawSetpoint'])
+    vals = read_json_line(p.stdout) or {}
+    check('plcsim read', 'DB_AdvancedInput.RawSetpoint' in vals, json.dumps(vals))
+
+    snap = HERE / 'selftest_snap_plcsim.json'
+    p = run_router(['--json', '--channel', 'plcsim', 'snapshot', '--file', str(snap)])
+    doc = read_json_line(p.stdout) or {}
+    check('plcsim snapshot', 'DB_AdvancedInput.RawSetpoint' in (doc.get('values') or {}), 'saved')
+
+    p = run_router(['--channel', 'plcsim', 'write', 'DB_AdvancedInput.RawSetpoint', '42.5',
+                    '--dry-run', '--reason', 'selftest preview'])
+    check('plcsim write dryRun', 'dryRun=True' in p.stdout and '42.5' in p.stdout, p.stdout.strip())
+
+    p = run_router(['--channel', 'plcsim', 'write', 'DB_AdvancedInput.RawSetpoint', '42.5',
+                    '--reason', 'selftest apply'])
+    check('plcsim write apply', 'dryRun=False' in p.stdout and 'new=42.5' in p.stdout,
+          p.stdout.strip())
+
+    p = run_router(['--channel', 'plcsim', 'restore', '--file', str(snap),
+                    '--reason', 'selftest restore'])
+    check('plcsim restore', 'restored' in p.stdout, p.stdout.strip())
+    snap.unlink(missing_ok=True)
+
+    rec = HERE / 'selftest_record_plcsim.csv'
+    p = run_router(['--json', '--channel', 'plcsim', 'record', '--duration', '1',
+                    '--interval', '0.1', '--out', str(rec),
+                    'DB_AdvancedInput.Enable', 'DB_AdvancedInput.RawSetpoint'])
+    doc = read_json_line(p.stdout) or {}
+    hdr, rows = parse_record_csv(rec) if rec.exists() else (None, [])
+    check('plcsim record', doc.get('channel') == 'plcsim' and doc.get('samples', 0) >= 5
+          and bool(hdr), json.dumps({'samples': doc.get('samples'),
+                                    'rate_hz': doc.get('rate_hz')}))
+    rec.unlink(missing_ok=True)
+
+
 def s7comm_live_test(ip):
     cfg_backup = CFG.read_text(encoding='utf-8') if CFG.exists() else None
     p = run_router(['--json', 'probe'])
@@ -430,6 +486,7 @@ def main():
 
         opcua_test(cfg_backup)
         webapi_test()
+        plcsim_test()
     finally:
         if cfg_backup is None:
             CFG.unlink(missing_ok=True)
