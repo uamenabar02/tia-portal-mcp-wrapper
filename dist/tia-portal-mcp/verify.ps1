@@ -6,7 +6,10 @@
 [CmdletBinding()]
 param(
     [string]$ServerPath = "",
-    [int]$TimeoutSeconds = 90
+    [int]$TimeoutSeconds = 90,
+    # Alternate log dir (own single-instance lock namespace) so the self-test can
+    # run while another server instance is live on this machine.
+    [string]$LogDir = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +25,7 @@ if (-not (Test-Path -LiteralPath $ServerPath)) {
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = 'powershell.exe'
 $psi.Arguments = '-NoProfile -ExecutionPolicy RemoteSigned -File "' + $ServerPath + '"'
+if (-not [string]::IsNullOrWhiteSpace($LogDir)) { $psi.Arguments += ' -LogDir "' + $LogDir + '"' }
 $psi.UseShellExecute = $false
 $psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true

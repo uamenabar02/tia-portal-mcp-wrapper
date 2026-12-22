@@ -12,9 +12,12 @@ _ref/
 change_log/
 dist/**/change_log/
 
-# Generated S7 snapshots and config backups
+# Generated S7 snapshots, recordings and config backups
 s7_snapshot.json
 s7_restore.json
+s7_recording.csv
+selftest_record*.csv
+s7_ce_*
 *.json.bak
 
 # Python bytecode
